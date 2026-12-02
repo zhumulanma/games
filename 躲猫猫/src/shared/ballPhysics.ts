@@ -145,6 +145,21 @@ export class BallPhysics {
     return v;
   }
 
+  /** 精确消耗一段毛线（保留最后一根核心线），返回实际消耗量 */
+  spendYarn(len: number): number {
+    let need = len;
+    while (need > 1e-3 && this.strands.length > 1) {
+      const i = this.strands.length - 1;
+      const take = Math.min(this.strands[i], need);
+      this.strands[i] -= take;
+      need -= take;
+      if (this.strands[i] <= 1e-3) this.strands.pop();
+    }
+    const spent = len - need;
+    if (spent > 0) this.refreshSize();
+    return spent;
+  }
+
   /** 被猫按住 */
   beginHold() {
     if (this.held || this.destroyed) return;

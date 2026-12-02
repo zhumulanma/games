@@ -20,6 +20,8 @@ export interface InputMessage {
   moveY: number;
   yaw: number;
   skills: Record<SkillType, boolean>;
+  /** 甩线：原地布绊线（「断开」未受困时的诱饵也走 skills.cut） */
+  trap?: boolean;
 }
 
 export interface WelcomeMessage {
@@ -34,6 +36,8 @@ export interface WelcomeMessage {
   yarns: YarnSnapshot[];
   cat: CatSnapshot;
   mopDown: boolean;
+  traps: TeaseSnapshot[];
+  decoys: TeaseSnapshot[];
 }
 
 export interface SnapshotMessage {
@@ -46,6 +50,8 @@ export interface SnapshotMessage {
   cat: CatSnapshot;
   yarns: YarnSnapshot[];
   mopDown: boolean;
+  traps: TeaseSnapshot[];
+  decoys: TeaseSnapshot[];
 }
 
 export interface EventMessage {
@@ -84,6 +90,7 @@ export interface PlayerSnapshot {
   ack: number;
   stun: number;
   cooldowns: Record<SkillType, number>;
+  teaseCd: number;
   casting: { type: SkillType; progress: number } | null;
 }
 
@@ -103,6 +110,13 @@ export interface YarnSnapshot {
   z: number;
   len: number;
   active: boolean;
+}
+
+/** 玩家甩出的线团 / 布下的绊线（同步给所有客户端显示） */
+export interface TeaseSnapshot {
+  id: number;
+  x: number;
+  z: number;
 }
 
 export interface PlayerRanking {

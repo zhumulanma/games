@@ -29,7 +29,15 @@ export class Room {
   /** 猫不能走的区域：家具 + 斜坡 + 拖把底座 */
   private readonly catBlocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
   /** 可站立的家具顶面（沙发座、桌面、木箱等） */
-  private readonly platforms: { x0: number; z0: number; x1: number; z1: number; top: number }[] = [];
+  private readonly platforms: {
+    x0: number;
+    z0: number;
+    x1: number;
+    z1: number;
+    top: number;
+    /** 平台底面高度，用于判断球能不能从下面钻过去 */
+    bottom: number;
+  }[] = [];
   private readonly mats = new Map<string, THREE.MeshStandardMaterial>();
 
   constructor(
@@ -92,7 +100,14 @@ export class Room {
     const top = cy + sy / 2;
     if (sy < 0.05 || top < 0.3 || top > 1.5) return;
     if (Math.min(sx, sz) < 0.35) return;
-    this.platforms.push({ x0: cx - sx / 2, z0: cz - sz / 2, x1: cx + sx / 2, z1: cz + sz / 2, top });
+    this.platforms.push({
+      x0: cx - sx / 2,
+      z0: cz - sz / 2,
+      x1: cx + sx / 2,
+      z1: cz + sz / 2,
+      top,
+      bottom: Math.max(0, cy - sy / 2),
+    });
   }
 
   /** 某点脚下最近的平台顶面高度，地板为 0 */
@@ -100,6 +115,17 @@ export class Room {
     let h = 0;
     for (const p of this.platforms) {
       if (x >= p.x0 - 0.03 && x <= p.x1 + 0.03 && z >= p.z0 - 0.03 && z <= p.z1 + 0.03 && p.top > h) h = p.top;
+    }
+    return h;
+  }
+
+  /** 某点头顶最近的平台底面高度；上方没有遮挡时返回 Infinity */
+  headroomAt(x: number, z: number): number {
+    let h = Infinity;
+    for (const p of this.platforms) {
+      if (x >= p.x0 - 0.03 && x <= p.x1 + 0.03 && z >= p.z0 - 0.03 && z <= p.z1 + 0.03) {
+        h = Math.min(h, p.bottom);
+      }
     }
     return h;
   }
@@ -159,9 +185,9 @@ export class Room {
     return true;
   }
 
-  /** 就近寻找能容纳整颗球的空地（用于卡住自救） */
+  /** 就近寻找能容纳整颗球的空地（用于卡住自救）；会避开净高不足的桌底 */
   findFreeSpot(x: number, z: number, r: number, maxDist = 4): { x: number; z: number } | null {
-    if (this.ballFits(x, z, r + 0.05)) return { x, z };
+    if (this.fitsUnderCeiling(x, z, r + 0.05)) return { x, z };
     const step = 0.25;
     for (let d = step; d <= maxDist; d += step) {
       const n = Math.max(8, Math.ceil((d * Math.PI * 2) / step));
@@ -169,10 +195,16 @@ export class Room {
         const a = (i / n) * Math.PI * 2;
         const px = x + Math.cos(a) * d;
         const pz = z + Math.sin(a) * d;
-        if (this.ballFits(px, pz, r + 0.05)) return { x: px, z: pz };
+        if (this.fitsUnderCeiling(px, pz, r + 0.05)) return { x: px, z: pz };
       }
     }
     return null;
+  }
+
+  /** 球心贴地时，该位置既要不撞家具，也要有足够净高 */
+  private fitsUnderCeiling(x: number, z: number, r: number): boolean {
+    if (!this.ballFits(x, z, r)) return false;
+    return this.headroomAt(x, z) >= r * 2 + 0.03;
   }
 
   /**
@@ -257,13 +289,13 @@ export class Room {
     // ---------- 长桌：桌面上表面 0.79 m ----------
     this.table(9.6, 11.6);
 
-    // ---------- 书架（贴西墙，留出 0.42 m 夹缝走廊）----------
-    this.box(0.67, 1.0, 6.6, 0.5, 2.0, 2.4, 0x6b4a33);
+    // ---------- 书架（贴西墙，留出 0.6 m 夹缝走廊，猫进不去）----------
+    this.box(0.85, 1.0, 6.6, 0.5, 2.0, 2.4, 0x6b4a33);
     // ---------- 书架（贴北墙）----------
     this.box(15.0, 1.0, 13.55, 2.0, 2.0, 0.45, 0x6b4a33);
-    // ---------- 中部双书架，中间留 0.45 m 窄缝 ----------
+    // ---------- 中部双书架，中间留 0.6 m 窄缝，猫进不去 ----------
     this.box(11.2, 1.0, 8.0, 0.5, 2.0, 2.4, 0x6b4a33);
-    this.box(12.15, 1.0, 8.0, 0.5, 2.0, 2.4, 0x6b4a33);
+    this.box(12.3, 1.0, 8.0, 0.5, 2.0, 2.4, 0x6b4a33);
 
     // ---------- 木箱 ----------
     this.crate(6.6, 2.2, 0.35);
@@ -276,6 +308,9 @@ export class Room {
     // ---------- 椅子 ----------
     this.chair(5.6, 2.8, 1);
     this.chair(16.0, 9.8, -1);
+
+    // ---------- 茶几：桌底可钻，猫进不去 ----------
+    this.coffeeTable(9.2, 3.6);
 
     // ---------- 上高路线 1：坡板 → 沙发 A（顶端落在沙发右缘 x=5.2）----------
     this.ramp(6.76, 8.6, -1, 0, 30, 0.9, 0.9, 0x8d6742);
@@ -313,6 +348,18 @@ export class Room {
     const bar = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.08, 0.72), this.material(0x8c6338));
     bar.position.set(cx, cy, cz);
     this.group.add(bar);
+  }
+
+  /** 低矮茶几：顶面 0.60 m，桌底 0.52 m 净高，小球可以钻进去躲猫 */
+  private coffeeTable(cx: number, cz: number) {
+    this.box(cx, 0.56, cz, 1.5, 0.08, 0.9, 0x9a6f45);
+    // 猫的体型钻不过桌底，整块占地都算障碍
+    this.catBlocked.push({ x0: cx - 0.75, z0: cz - 0.45, x1: cx + 0.75, z1: cz + 0.45 });
+    for (const dx of [-0.65, 0.65]) {
+      for (const dz of [-0.35, 0.35]) {
+        this.box(cx + dx, 0.25, cz + dz, 0.08, 0.5, 0.08, 0x7a5334);
+      }
+    }
   }
 
   private chair(cx: number, cz: number, backZ: 1 | -1) {

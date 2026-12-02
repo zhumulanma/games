@@ -11,6 +11,8 @@ import { NetworkClient } from './client/network';
 import { LobbyUI } from './client/lobby';
 import { MultiplayerGame } from './client/multiplayer';
 import { sfx } from './audio/sfx';
+import { catVoice } from './audio/catVoice';
+import { music } from './audio/music';
 import './style.css';
 
 const FIXED_DT = 1 / 60;
@@ -91,6 +93,8 @@ async function startSoloGame() {
   const bots = params.has('bots') ? Math.max(0, Math.min(5, Number(params.get('bots')))) : 1;
 
   const game = new GameWorld(world, scene, room, bots, duration);
+  music.start();
+  catVoice.preload();
 
   // ---------- 输入 / 镜头 / HUD ----------
   const hud = new HUD();
@@ -102,6 +106,7 @@ async function startSoloGame() {
     tighten: false,
     wind: false,
     cut: false,
+    trap: false,
   };
 
   controls.onDebugKey = (key) => {
@@ -111,6 +116,7 @@ async function startSoloGame() {
   };
 
   game.onEnd = (res) => {
+    music.stop();
     const rows = res.ranking.map((p) => ({
       name: p.name,
       diameter: p.eliminated ? 0 : p.diameter,
@@ -150,6 +156,7 @@ async function startSoloGame() {
     input.tighten = hud.skillHeld.tighten || hud.tightenClicked;
     input.wind = hud.skillHeld.wind || hud.windClicked;
     input.cut = hud.skillHeld.cut || hud.cutClicked;
+    input.trap = hud.trapHeld || hud.trapClicked;
 
     acc += dt;
     let steps = 0;
@@ -175,9 +182,20 @@ async function startSoloGame() {
 
     hud.setTimer(game.timeLeft);
     hud.setExposed(human.alive && human.exposed);
-    hud.setSkills(human.casting, human.cds);
+    hud.setSkills(human.casting, human.cds, human.canUseCut);
+    hud.setTrapCd(human.teaseCd);
     hud.setToasts(game.toastsView);
     if (human.alive) hud.set(human.diameter, human.yarn, human.ball.speed, fps, human.ball.strands.length);
+
+    // 背景音乐紧张度：猫越近越紧凑
+    const cp = game.cat.position;
+    const hp = human.ball.position;
+    const dist = Math.hypot(cp.x - hp.x, cp.z - hp.z);
+    let tension = 1 - dist / 9;
+    if (game.cat.state === 'CHASE') tension += 0.18;
+    else if (game.cat.state === 'POUNCE') tension += 0.32;
+    else if (game.cat.state === 'PLAY') tension += 0.1;
+    music.update(dt, Math.max(0, Math.min(1, tension)), !game.over);
 
     renderer.render(scene, camera);
   });

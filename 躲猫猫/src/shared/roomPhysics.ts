@@ -44,7 +44,15 @@ export class RoomPhysics {
   /** 猫不能走的区域：家具 + 斜坡 + 拖把底座 */
   private readonly catBlocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
   /** 可站立的家具顶面（沙发座、桌面、木箱等） */
-  private readonly platforms: { x0: number; z0: number; x1: number; z1: number; top: number }[] = [];
+  private readonly platforms: {
+    x0: number;
+    z0: number;
+    x1: number;
+    z1: number;
+    top: number;
+    /** 平台底面高度，用于判断球能不能从下面钻过去 */
+    bottom: number;
+  }[] = [];
 
   constructor(private readonly world: RAPIER.World) {
     this.build();
@@ -74,7 +82,14 @@ export class RoomPhysics {
     const top = cy + sy / 2;
     if (sy < 0.05 || top < 0.3 || top > 1.5) return;
     if (Math.min(sx, sz) < 0.35) return;
-    this.platforms.push({ x0: cx - sx / 2, z0: cz - sz / 2, x1: cx + sx / 2, z1: cz + sz / 2, top });
+    this.platforms.push({
+      x0: cx - sx / 2,
+      z0: cz - sz / 2,
+      x1: cx + sx / 2,
+      z1: cz + sz / 2,
+      top,
+      bottom: Math.max(0, cy - sy / 2),
+    });
   }
 
   /** 某点脚下最近的平台顶面高度，地板为 0 */
@@ -82,6 +97,17 @@ export class RoomPhysics {
     let h = 0;
     for (const p of this.platforms) {
       if (x >= p.x0 - 0.03 && x <= p.x1 + 0.03 && z >= p.z0 - 0.03 && z <= p.z1 + 0.03 && p.top > h) h = p.top;
+    }
+    return h;
+  }
+
+  /** 某点头顶最近的平台底面高度；上方没有遮挡时返回 Infinity */
+  headroomAt(x: number, z: number): number {
+    let h = Infinity;
+    for (const p of this.platforms) {
+      if (x >= p.x0 - 0.03 && x <= p.x1 + 0.03 && z >= p.z0 - 0.03 && z <= p.z1 + 0.03) {
+        h = Math.min(h, p.bottom);
+      }
     }
     return h;
   }
@@ -131,9 +157,9 @@ export class RoomPhysics {
     );
   }
 
-  /** 就近寻找能容纳整颗球的空地（用于卡住自救） */
+  /** 就近寻找能容纳整颗球的空地（用于卡住自救）；会避开净高不足的桌底 */
   findFreeSpot(x: number, z: number, r: number, maxDist = 4): { x: number; z: number } | null {
-    if (this.ballFits(x, z, r + 0.05)) return { x, z };
+    if (this.fitsUnderCeiling(x, z, r + 0.05)) return { x, z };
     const step = 0.25;
     for (let d = step; d <= maxDist; d += step) {
       const n = Math.max(8, Math.ceil((d * Math.PI * 2) / step));
@@ -141,10 +167,16 @@ export class RoomPhysics {
         const a = (i / n) * Math.PI * 2;
         const px = x + Math.cos(a) * d;
         const pz = z + Math.sin(a) * d;
-        if (this.ballFits(px, pz, r + 0.05)) return { x: px, z: pz };
+        if (this.fitsUnderCeiling(px, pz, r + 0.05)) return { x: px, z: pz };
       }
     }
     return null;
+  }
+
+  /** 球心贴地时，该位置既要不撞家具，也要有足够净高 */
+  private fitsUnderCeiling(x: number, z: number, r: number): boolean {
+    if (!this.ballFits(x, z, r)) return false;
+    return this.headroomAt(x, z) >= r * 2 + 0.03;
   }
 
   private ramp(lowX: number, lowZ: number, dirX: number, dirZ: number, angleDeg: number, height: number, boardWidth: number) {
@@ -189,10 +221,10 @@ export class RoomPhysics {
     this.sofa(4.0, 8.6, 1);
     this.sofa(14.2, 4.0, -1);
     this.table(9.6, 11.6);
-    this.box(0.67, 1, 6.6, 0.5, 2, 2.4);
+    this.box(0.85, 1, 6.6, 0.5, 2, 2.4);
     this.box(15.0, 1, 13.55, 2, 2, 0.45);
     this.box(11.2, 1, 8.0, 0.5, 2, 2.4);
-    this.box(12.15, 1, 8.0, 0.5, 2, 2.4);
+    this.box(12.3, 1, 8.0, 0.5, 2, 2.4);
     this.box(6.6, 0.35, 2.2, 0.7, 0.7, 0.7);
     this.box(7.35, 0.35, 2.2, 0.7, 0.7, 0.7);
     this.box(13.6, 0.35, 11.4, 0.7, 0.7, 0.7);
@@ -201,6 +233,7 @@ export class RoomPhysics {
     this.box(16.2, 1.05, 6.6, 0.7, 0.7, 0.7);
     this.chair(5.6, 2.8, 1);
     this.chair(16.0, 9.8, -1);
+    this.coffeeTable(9.2, 3.6);
     this.ramp(6.76, 8.6, -1, 0, 30, 0.9, 0.9);
     this.ramp(7.23, 11.6, 1, 0, 30, 0.79, 0.9);
     this.mop();
@@ -228,6 +261,16 @@ export class RoomPhysics {
     this.box(cx, 0.78, cz + backZ * 0.22, 0.52, 0.55, 0.07);
     for (const dx of [-0.21, 0.21]) {
       for (const dz of [-0.21, 0.21]) this.box(cx + dx, 0.225, cz + dz, 0.06, 0.45, 0.06);
+    }
+  }
+
+  /** 低矮茶几：顶面 0.60 m，桌底 0.52 m 净高，小球可以钻进去躲猫 */
+  private coffeeTable(cx: number, cz: number) {
+    this.box(cx, 0.56, cz, 1.5, 0.08, 0.9);
+    // 猫的体型钻不过桌底，整块占地都算障碍
+    this.catBlocked.push({ x0: cx - 0.75, z0: cz - 0.45, x1: cx + 0.75, z1: cz + 0.45 });
+    for (const dx of [-0.65, 0.65]) {
+      for (const dz of [-0.35, 0.35]) this.box(cx + dx, 0.25, cz + dz, 0.08, 0.5, 0.08);
     }
   }
 

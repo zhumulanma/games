@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CONFIG } from '../config';
+import { CONFIG, clamp } from '../config';
 import { Room } from '../scene/room';
 import { Controls } from '../input/controls';
 import { FollowCamera } from '../camera/followCamera';
@@ -14,6 +14,8 @@ import type {
 } from '../shared/protocol';
 import type { NetworkClient } from './network';
 import { BallView, CatView, createYarnView } from './views';
+import { music } from '../audio/music';
+import { catVoice } from '../audio/catVoice';
 
 const DT = 1 / 30;
 const INTERPOLATION_MS = 100;
@@ -45,6 +47,8 @@ function fromWelcome(welcome: WelcomeMessage): SnapshotMessage {
     cat: welcome.cat,
     yarns: welcome.yarns,
     mopDown: welcome.mopDown,
+    traps: welcome.traps,
+    decoys: welcome.decoys,
   };
 }
 
@@ -67,6 +71,8 @@ export class MultiplayerGame {
   private readonly views = new Map<number, BallView>();
   private readonly remoteBodies = new Map<number, RemoteBody>();
   private readonly yarnViews = new Map<number, THREE.Group>();
+  private readonly trapViews = new Map<number, THREE.Mesh>();
+  private readonly decoyViews = new Map<number, THREE.Mesh>();
   private readonly frames: TimedSnapshot[] = [];
   private readonly predictionOffset = new THREE.Vector3();
   private readonly toasts: { text: string; life: number }[] = [];
@@ -120,6 +126,8 @@ export class MultiplayerGame {
     network.callbacks.onDisconnect = () => {
       if (!this.ended) {
         this.ended = true;
+        music.stop();
+        catVoice.purrStop();
         this.hud.showEnd('与服务器断开连接', []);
       }
     };
@@ -128,6 +136,8 @@ export class MultiplayerGame {
   }
 
   start() {
+    music.start();
+    catVoice.preload();
     this.renderer.setAnimationLoop(this.frame);
   }
 
@@ -157,6 +167,7 @@ export class MultiplayerGame {
     while (this.frames.length > 30) this.frames.shift();
     this.syncPlayers(snapshot.players);
     this.syncYarns(snapshot);
+    this.syncTease(snapshot);
 
     const self = snapshot.players.find((p) => p.id === this.network.playerId);
     if (self) {
@@ -227,6 +238,51 @@ export class MultiplayerGame {
     }
   }
 
+  /** 同步其他玩家甩出的线团与布下的绊线 */
+  private syncTease(snapshot: SnapshotMessage) {
+    const traps = snapshot.traps ?? [];
+    const decoys = snapshot.decoys ?? [];
+    const trapIds = new Set(traps.map((t) => t.id));
+    for (const [id, view] of this.trapViews) {
+      if (trapIds.has(id)) continue;
+      this.scene.remove(view);
+      view.geometry.dispose();
+      (view.material as THREE.Material).dispose();
+      this.trapViews.delete(id);
+    }
+    for (const trap of traps) {
+      if (this.trapViews.has(trap.id)) continue;
+      const mesh = new THREE.Mesh(
+        new THREE.TorusGeometry(0.2, 0.018, 6, 18),
+        new THREE.MeshBasicMaterial({ color: 0xff5a6a, transparent: true, opacity: 0.8 }),
+      );
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.position.set(trap.x, 0.03, trap.z);
+      this.trapViews.set(trap.id, mesh);
+      this.scene.add(mesh);
+    }
+
+    const decoyIds = new Set(decoys.map((d) => d.id));
+    for (const [id, view] of this.decoyViews) {
+      if (decoyIds.has(id)) continue;
+      this.scene.remove(view);
+      view.geometry.dispose();
+      (view.material as THREE.Material).dispose();
+      this.decoyViews.delete(id);
+    }
+    for (const decoy of decoys) {
+      if (this.decoyViews.has(decoy.id)) continue;
+      const mesh = new THREE.Mesh(
+        new THREE.SphereGeometry(0.09, 12, 10),
+        new THREE.MeshStandardMaterial({ color: 0xffd76a, roughness: 0.9 }),
+      );
+      mesh.position.set(decoy.x, 0.12, decoy.z);
+      mesh.castShadow = true;
+      this.decoyViews.set(decoy.id, mesh);
+      this.scene.add(mesh);
+    }
+  }
+
   /** 权威位置 + 未确认输入重放；视觉误差平滑衰减 */
   private reconcile(self: PlayerSnapshot) {
     if (!this.localBall) return;
@@ -289,11 +345,17 @@ export class MultiplayerGame {
       wind: this.hud.skillHeld.wind || this.hud.windClicked,
       cut: this.hud.skillHeld.cut || this.hud.cutClicked,
     };
-    const seq = this.network.sendInput(input.moveX, input.moveY, input.yaw, {
-      tighten: input.tighten,
-      wind: input.wind,
-      cut: input.cut,
-    });
+    const seq = this.network.sendInput(
+      input.moveX,
+      input.moveY,
+      input.yaw,
+      {
+        tighten: input.tighten,
+        wind: input.wind,
+        cut: input.cut,
+      },
+      this.hud.trapHeld || this.hud.trapClicked,
+    );
     this.hud.clearClicks();
     if (seq > 0) {
       this.pending.push({ seq, input: { ...input } });
@@ -396,8 +458,27 @@ export class MultiplayerGame {
       }
     }
 
-    this.catView.update(sample.cat);
+    let catLook: THREE.Vector3 | null = null;
+    const targetId = sample.cat.targetId;
+    if (targetId !== undefined) {
+      const tp = byId.get(targetId);
+      if (tp) catLook = new THREE.Vector3(tp.x, tp.y, tp.z);
+    }
+    this.catView.update(sample.cat, dt, catLook);
     if (cameraTarget) this.followCam.update(dt, cameraTarget, cameraRadius, this.controls.yaw, this.controls.pitch, cameraSpeed);
+
+    // 紧张度：猫离自己越近、处于追击/扑击时越高
+    const self = this.localBall?.position;
+    if (self && !this.ended) {
+      const d = Math.hypot(sample.cat.x - self.x, sample.cat.z - self.z);
+      let tension = 1 - d / 9;
+      if (sample.cat.state === 'CHASE') tension += 0.18;
+      else if (sample.cat.state === 'POUNCE') tension += 0.32;
+      else if (sample.cat.state === 'PLAY') tension += 0.1;
+      music.update(dt, clamp(tension, 0, 1), this.latest.phase === 'running');
+    } else {
+      music.update(dt, 0, false);
+    }
 
     while (this.frames.length > 2 && this.frames[0].receivedAt < now - 1000) this.frames.shift();
   }
@@ -410,10 +491,12 @@ export class MultiplayerGame {
       const casting = self.casting
         ? { type: self.casting.type, t: self.casting.progress * CONFIG.skills[self.casting.type].cast }
         : null;
-      this.hud.setSkills(casting, self.cooldowns);
+      this.hud.setSkills(casting, self.cooldowns, self.exposed || self.held);
+      this.hud.setTrapCd(self.teaseCd);
       this.hud.set(self.diameter, self.yarn, this.localBall?.speed ?? 0, this.fps, self.strandCount);
     } else {
-      this.hud.setSkills(null, { tighten: 0, wind: 0, cut: 0 });
+      this.hud.setSkills(null, { tighten: 0, wind: 0, cut: 0 }, false);
+      this.hud.setTrapCd(0);
     }
     for (const toast of this.toasts) toast.life -= dt;
     while (this.toasts[0]?.life <= 0) this.toasts.shift();
@@ -428,6 +511,8 @@ export class MultiplayerGame {
   private onEnd(ranking: PlayerRanking[], reason: 'time' | 'last') {
     if (this.ended) return;
     this.ended = true;
+    music.stop();
+    catVoice.purrStop();
     const rows = ranking.map((p) => ({
       name: p.name,
       diameter: p.eliminated ? 0 : p.diameter,

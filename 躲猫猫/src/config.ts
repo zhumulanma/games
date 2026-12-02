@@ -15,9 +15,9 @@ export const CONFIG = {
     startYarn: 6,
     /** 初始拆成几根，便于按“根”结算损失 */
     startStrands: 6,
-    /** 直径 = baseDiameter × √(L / startYarn)，初始 0.30 m */
+    /** 直径 = baseDiameter × ∛(L / startYarn)，按体积增长，初始 0.30 m */
     baseDiameter: 0.3,
-    maxDiameter: 1.6,
+    maxDiameter: 1.1,
     /** 贴地最大加速度 */
     accel: 16,
     /** 空中操控系数 */
@@ -27,8 +27,8 @@ export const CONFIG = {
   },
 
   yarn: {
-    minLen: 2,
-    maxLen: 8,
+    minLen: 1.5,
+    maxLen: 5,
     /** 初始/刷新数量按玩家人数计算 */
     initialPerPlayer: 7,
     initialMin: 8,
@@ -56,6 +56,20 @@ export const CONFIG = {
     cut: { cast: 0.4, cd: 6, attackerStun: 0.8 },
   },
 
+  /** 甩线：丢线团诱饵或原地布绊线 */
+  tease: {
+    cost: 1,
+    cooldown: 6,
+    decoyDist: 1.8,
+    /** 诱饵让猫玩耍的时长 */
+    lureTime: 3.4,
+    /** 绊线把猫缠住的时长 */
+    snareTime: 1.8,
+    trapRadius: 0.38,
+    trapLife: 18,
+    decoyLife: 6,
+  },
+
   /** 露出线头 */
   exposure: {
     impactSpeed: 2.5,
@@ -80,14 +94,17 @@ export const CONFIG = {
     climbDur: 0.5,
     climbPeak: 0.32,
     patrolSpeed: 1.7,
-    chaseSpeed: 4.6,
+    /** 略低于小球极速，给小体型玩家留出拉扯空间 */
+    chaseSpeed: 4.0,
     patrolMin: 1.5,
     patrolMax: 3,
     pounceRange: 2.8,
-    pounceWindup: 0.6,
+    pounceWindup: 0.75,
     pounceDash: 0.45,
     pounceDist: 2.6,
-    pounceCd: 2.5,
+    pounceCd: 3.2,
+    /** 扑空后原地懊恼/舔爪的时间，给玩家逃跑窗口 */
+    pounceRecover: 1.1,
     catchRadius: 0.62,
     playDuration: 2.5,
     /** 抓玩一次后撤离，并在拉开距离前忽略该玩家 */
@@ -117,6 +134,10 @@ export const CONFIG = {
     duration: 300,
     tieTolerance: 0.05,
     impactKnockSpeed: 2.6,
+    /** 大球高速撞小球时抢线的判定 */
+    bumpSpeed: 2.0,
+    bumpRatio: 1.15,
+    bumpCooldown: 1.6,
   },
 };
 
@@ -124,9 +145,9 @@ export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a
 export const rand = (a: number, b: number) => a + Math.random() * (b - a);
 export const randInt = (a: number, b: number) => Math.floor(rand(a, b + 1));
 
-/** 毛线长度 → 毛线球直径（m） */
+/** 毛线长度 → 毛线球直径（m）：按体积的立方根增长，前期不会迅速膨胀 */
 export function diameterFromYarn(yarn: number): number {
-  const raw = CONFIG.ball.baseDiameter * Math.sqrt(Math.max(yarn, 0) / CONFIG.ball.startYarn);
+  const raw = CONFIG.ball.baseDiameter * Math.cbrt(Math.max(yarn, 0) / CONFIG.ball.startYarn);
   return clamp(raw, CONFIG.ball.baseDiameter, CONFIG.ball.maxDiameter);
 }
 

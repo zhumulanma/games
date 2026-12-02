@@ -5,6 +5,8 @@ import type { Player } from './player';
 import type { Room } from '../scene/room';
 import { NavGrid, type NavPoint } from '../shared/navGrid';
 import { sfx } from '../audio/sfx';
+import { catVoice } from '../audio/catVoice';
+import { CatModel } from './catModel';
 
 export type CatState = 'PATROL' | 'CHASE' | 'POUNCE' | 'PLAY' | 'RETREAT';
 
@@ -44,7 +46,13 @@ export class Cat {
   private pounceCd = 0;
   private pouncePhase: 'windup' | 'dash' = 'windup';
   private readonly pounceDir = new THREE.Vector3(0, 0, 1);
-  private bob = 0;
+  /** 扑空后的懊恼恢复时间 */
+  private recoverT = 0;
+  /** 被线团诱饵吸引 */
+  private lurePos: { x: number; z: number } | null = null;
+  private lureT = 0;
+  /** 被绊线缠住 */
+  private snareT = 0;
 
   private readonly nav: NavGrid;
   private path: NavPoint[] = [];
@@ -67,6 +75,13 @@ export class Cat {
   private vy = 0;
 
   private readonly telegraph: THREE.Mesh;
+  private readonly model = new CatModel();
+  private moveSpeed = 0;
+  private meowT = 5 + Math.random() * 7;
+  private alertCd = 0;
+  private batT = 0;
+  private playFxIndex = 0;
+  private readonly playFxAt = [0.08, 0.86, 1.78];
 
   constructor(
     private readonly physics: RAPIER.World,
@@ -79,7 +94,7 @@ export class Cat {
     physics.createCollider(RAPIER.ColliderDesc.capsule(0.18, 0.3).setFriction(0.6), this.body);
 
     this.nav = new NavGrid(W, D, (x, z, r) => room.isFreeForCat(x, z, r), CONFIG.cat.agentRadius, CONFIG.cat.navCell);
-    this.buildMesh();
+    this.group.add(this.model.group);
     this.telegraph = new THREE.Mesh(
       new THREE.RingGeometry(0.38, 0.56, 28),
       new THREE.MeshBasicMaterial({
@@ -102,76 +117,29 @@ export class Cat {
     return new THREE.Vector3(this.pos.x, this.pos.y, this.pos.z);
   }
 
-  private buildMesh() {
-    const fur = new THREE.MeshStandardMaterial({ color: 0xd98e3f, roughness: 0.9 });
-    const cream = new THREE.MeshStandardMaterial({ color: 0xf4e3c9, roughness: 0.9 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x27272c, roughness: 0.55 });
-
-    const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), fur);
-    body.scale.set(1.45, 0.95, 1.0);
-    body.position.set(0, 0.42, 0);
-    body.castShadow = true;
-    this.group.add(body);
-
-    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10), cream);
-    chest.scale.set(1.0, 0.9, 0.9);
-    chest.position.set(0, 0.38, 0.16);
-    this.group.add(chest);
-
-    const head = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 12), fur);
-    head.position.set(0, 0.55, 0.33);
-    head.castShadow = true;
-    this.group.add(head);
-
-    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8), cream);
-    muzzle.position.set(0, 0.5, 0.45);
-    this.group.add(muzzle);
-
-    const earGeo = new THREE.ConeGeometry(0.062, 0.11, 4);
-    for (const dx of [-0.09, 0.09]) {
-      const ear = new THREE.Mesh(earGeo, fur);
-      ear.position.set(dx, 0.68, 0.32);
-      ear.rotation.z = dx > 0 ? -0.2 : 0.2;
-      ear.castShadow = true;
-      this.group.add(ear);
-    }
-
-    const eyeGeo = new THREE.SphereGeometry(0.026, 8, 6);
-    for (const dx of [-0.062, 0.062]) {
-      const eye = new THREE.Mesh(eyeGeo, dark);
-      eye.position.set(dx, 0.575, 0.455);
-      this.group.add(eye);
-    }
-
-    // 尾巴
-    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.022, 0.52, 8), fur);
-    tail.position.set(0, 0.58, -0.33);
-    tail.rotation.x = -0.9;
-    tail.castShadow = true;
-    this.group.add(tail);
-
-    // 四条腿
-    const legGeo = new THREE.BoxGeometry(0.075, 0.26, 0.075);
-    for (const dx of [-0.14, 0.14]) {
-      for (const dz of [-0.16, 0.18]) {
-        const leg = new THREE.Mesh(legGeo, fur);
-        leg.position.set(dx, 0.14, dz);
-        leg.castShadow = true;
-        this.group.add(leg);
-      }
-    }
-  }
-
   update(dt: number, players: Player[]) {
+    const startX = this.pos.x;
+    const startZ = this.pos.z;
     this.t += dt;
-    this.bob += dt;
     this.pounceCd = Math.max(0, this.pounceCd - dt);
+    this.recoverT = Math.max(0, this.recoverT - dt);
+    this.alertCd = Math.max(0, this.alertCd - dt);
     if (this.boredT > 0) {
       this.boredT = Math.max(0, this.boredT - dt);
       if (this.boredT <= 0) this.bored = null;
     }
 
-    if (this.climb) {
+    if (this.snareT > 0) {
+      // 被绊线缠住：原地挣扎，暂停追击
+      this.snareT = Math.max(0, this.snareT - dt);
+      if (this.state === 'POUNCE') this.state = 'CHASE';
+      this.integrateVertical(dt);
+      this.updateTelegraph();
+    } else if (this.lureT > 0) {
+      this.tickLure(dt);
+      this.integrateVertical(dt);
+      this.updateTelegraph();
+    } else if (this.climb) {
       this.tickClimb(dt);
     } else {
       // 从平台边缘落下时可能贴住桌腿/家具，先脱困再继续 AI
@@ -187,7 +155,7 @@ export class Cat {
           this.tickPounce(dt);
           break;
         case 'PLAY':
-          this.tickPlay();
+          this.tickPlay(dt);
           break;
         case 'RETREAT':
           this.tickRetreat(dt);
@@ -199,14 +167,27 @@ export class Cat {
 
     this.group.position.set(this.pos.x, this.pos.y, this.pos.z);
     this.group.rotation.y = this.yaw;
-    if (this.state === 'PLAY') {
-      // 玩耍时猫身起伏并左右拍打
-      this.group.position.y += Math.abs(Math.sin(this.bob * 8)) * 0.07;
-      this.group.rotation.z = Math.sin(this.bob * 10) * 0.06;
-    } else {
-      this.group.rotation.z = 0;
-    }
+
+    // 用实际位移驱动步态，救援/攀爬等瞬移会被限幅
+    const speed = Math.min(Math.hypot(this.pos.x - startX, this.pos.z - startZ) / Math.max(dt, 1e-4), 8);
+    this.moveSpeed += (speed - this.moveSpeed) * Math.min(1, dt * 12);
+
+    this.model.update(dt, {
+      state: this.state,
+      pouncePhase: this.state === 'POUNCE' ? this.pouncePhase : undefined,
+      speed: this.moveSpeed,
+      t: this.t,
+      airborne: this.climb !== null,
+      lookAt: this.state === 'PATROL' ? null : this.focusTarget(),
+    });
+
     this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + 0.48, z: this.pos.z });
+  }
+
+  /** 当前关注的玩家位置，用于头部追踪 */
+  private focusTarget(): THREE.Vector3 | null {
+    const p = this.state === 'PLAY' ? this.playTarget : this.target;
+    return p && p.alive ? p.ball.position : null;
   }
 
   // ---------------- 垂直：攀爬与下落 ----------------
@@ -227,6 +208,7 @@ export class Cat {
       this.pos.y = c.ty;
       this.vy = 0;
       this.climb = null;
+      catVoice.landing();
     }
   }
 
@@ -236,8 +218,10 @@ export class Cat {
       this.vy += CONFIG.world.gravity * dt;
       this.pos.y += this.vy * dt;
       if (this.pos.y <= ground) {
+        const impact = -this.vy;
         this.pos.y = ground;
         this.vy = 0;
+        if (impact > 2.2) catVoice.landing();
       }
     } else if (this.pos.y < ground) {
       // 走进平台边缘时直接抬到台面，避免陷入家具
@@ -285,6 +269,85 @@ export class Cat {
     (this.telegraph.material as THREE.MeshBasicMaterial).opacity = 0.25 + k * 0.5;
   }
 
+  // ---------------- 玩家甩线 ----------------
+
+  /** 被线团诱饵吸引：跑过去扑玩一会儿，期间忽略玩家。正在玩玩家时也会被引开 */
+  lure(x: number, z: number, duration = CONFIG.tease.lureTime) {
+    if (this.climb) {
+      // 放弃攀爬，落地后追诱饵
+      this.climb = null;
+      this.vy = 0;
+    }
+    if (this.state === 'PLAY') {
+      // 丢诱饵可以把猫从被抓的玩家身边引走
+      const p = this.playTarget;
+      this.playTarget = null;
+      catVoice.purrStop();
+      if (p) this.onPlayEnd?.(p, this.pos, this.playWasExposed);
+    }
+    this.lurePos = { x, z };
+    this.lureT = duration;
+    this.snareT = 0;
+    this.recoverT = 0;
+    this.state = 'CHASE';
+    this.target = null;
+    this.t = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+  }
+
+  /** 被绊线缠住：原地挣扎一段时间，暂停移动 */
+  snare(duration = CONFIG.tease.snareTime) {
+    if (this.state === 'PLAY') return;
+    this.snareT = Math.max(this.snareT, duration);
+    this.lureT = 0;
+    this.lurePos = null;
+    if (this.state === 'POUNCE') this.state = 'CHASE';
+    catVoice.hiss();
+    this.model.voice('hiss');
+  }
+
+  private tickLure(dt: number) {
+    const lure = this.lurePos;
+    if (!lure) {
+      this.lureT = 0;
+      this.toPatrol();
+      return;
+    }
+    this.lureT -= dt;
+    const dx = lure.x - this.pos.x;
+    const dz = lure.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist > 0.5) {
+      this.state = 'CHASE';
+      if (this.pos.y > 0.3) this.moveToward(lure.x, lure.z, 3.0, dt, 0.35);
+      else this.navigate(lure.x, lure.z, 3.0, dt, 0.35);
+      this.faceDir(dx / (dist || 1), dz / (dist || 1), dt, 12);
+    } else {
+      if (this.state !== 'PLAY') {
+        this.state = 'PLAY';
+        this.t = 0;
+        this.batT = 0.2;
+        catVoice.purrStart();
+        catVoice.meow(0.1);
+        this.model.voice('meow');
+      }
+      this.t += dt;
+      this.batT -= dt;
+      if (this.batT <= 0) {
+        this.batT = 0.36;
+        catVoice.toy();
+      }
+    }
+
+    if (this.lureT <= 0) {
+      this.lurePos = null;
+      catVoice.purrStop();
+      this.toPatrol();
+    }
+  }
+
   // ---------------- 状态 ----------------
 
   private tickPatrol(dt: number, players: Player[]) {
@@ -295,7 +358,23 @@ export class Cat {
       this.target = seen;
       this.lostT = 0;
       this.t = 0;
+      if (this.alertCd <= 0) {
+        this.alertCd = 2.5;
+        const bp = seen.ball.position;
+        const d = Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z);
+        if (d > 4.5) catVoice.yowl();
+        else catVoice.trill();
+        this.model.voice('chirp');
+      }
       return;
+    }
+
+    // 巡逻时偶尔轻叫一声，增强存在感
+    this.meowT -= dt;
+    if (this.meowT <= 0) {
+      this.meowT = 7 + Math.random() * 9;
+      catVoice.meow(0);
+      this.model.voice('meow');
     }
 
     this.patrolTimer -= dt;
@@ -321,16 +400,24 @@ export class Cat {
     const dz = bp.z - this.pos.z;
     const dist = Math.hypot(dx, dz);
 
+    // 扑空后先懊恼地停一会儿，给玩家拉开距离的机会
+    if (this.recoverT > 0) {
+      if (dist > 1e-3) this.faceDir(dx / dist, dz / dist, dt, 8);
+      return;
+    }
+
     this.lostT = this.canSee(p) ? 0 : this.lostT + dt;
     if (this.lostT > 2.2) {
       this.toPatrol();
       return;
     }
 
-    // 目标钻进猫进不去的窄缝：在缝口等一会儿就放弃，避免原地顶墙
+    // 目标钻进猫进不去的窄缝：在缝口守一会儿就失去兴趣
     if (this.nav.distanceToWalkable(bp.x, bp.z) > 0.25) {
       this.unreachableT += dt;
-      if (this.unreachableT > 3) {
+      if (this.unreachableT > 2.6) {
+        this.bored = p;
+        this.boredT = Math.max(this.boredT, 3);
         this.toPatrol();
         return;
       }
@@ -355,6 +442,8 @@ export class Cat {
       this.t = 0;
       this.pounceDir.set(dx / dist, 0, dz / dist);
       sfx.pounce();
+      sfx.chatter();
+      this.model.voice('chatter');
       return;
     }
 
@@ -375,6 +464,10 @@ export class Cat {
       if (this.t >= CONFIG.cat.pounceWindup) {
         this.pouncePhase = 'dash';
         this.t = 0;
+        catVoice.hiss();
+        catVoice.growl();
+        sfx.swipe();
+        this.model.voice('hiss');
       }
       return;
     }
@@ -396,12 +489,14 @@ export class Cat {
 
     if (this.t >= CONFIG.cat.pounceDash) {
       this.pounceCd = CONFIG.cat.pounceCd;
+      this.recoverT = CONFIG.cat.pounceRecover;
       this.state = 'CHASE';
       this.t = 0;
+      catVoice.pain();
     }
   }
 
-  private tickPlay() {
+  private tickPlay(dt: number) {
     const p = this.playTarget;
     if (!p || !p.alive) {
       this.playTarget = null;
@@ -410,8 +505,28 @@ export class Cat {
     }
     this.onPlayTick?.(p, this.pos, this.t, this.yaw);
 
+    // 玩耍音效：喵叫/撒娇交替 + 爪子拍球
+    while (this.playFxIndex < this.playFxAt.length && this.t >= this.playFxAt[this.playFxIndex]) {
+      if (this.playFxIndex % 2 === 0) {
+        catVoice.meow(0.12);
+        this.model.voice('meow');
+      } else {
+        catVoice.chirp();
+        this.model.voice('chirp');
+      }
+      this.playFxIndex++;
+    }
+    this.batT -= dt;
+    if (this.batT <= 0) {
+      this.batT = 0.36;
+      catVoice.toy();
+    }
+
     if (this.t >= CONFIG.cat.playDuration) {
       this.playTarget = null;
+      catVoice.purrStop();
+      catVoice.meow(0.1);
+      this.model.voice('meow');
       this.onPlayEnd?.(p, this.pos, this.playWasExposed);
       this.target = null;
       this.bored = p;
@@ -480,10 +595,17 @@ export class Cat {
     if (Math.random() < CONFIG.cat.exposeChance) p.setExposed(true);
     p.ball.beginHold();
     sfx.caught();
+    catVoice.growl();
+    catVoice.meow(0.6);
+    this.model.voice('growl');
+    this.playFxIndex = 0;
+    this.batT = 0.2;
+    catVoice.purrStart();
     this.onCatch?.(p);
   }
 
   private toPatrol() {
+    catVoice.purrStop();
     this.state = 'PATROL';
     this.target = null;
     this.playTarget = null;

@@ -47,6 +47,13 @@ export class ServerCat {
   private pounceCd = 0;
   private pouncePhase: 'windup' | 'dash' = 'windup';
   private pounceDir = { x: 0, z: 1 };
+  /** 扑空后的懊恼恢复时间 */
+  private recoverT = 0;
+  /** 被线团诱饵吸引 */
+  private lurePos: { x: number; z: number } | null = null;
+  private lureT = 0;
+  /** 被绊线缠住 */
+  private snareT = 0;
   private readonly nav: NavGrid;
   private path: NavPoint[] = [];
   private pathIndex = 0;
@@ -84,11 +91,20 @@ export class ServerCat {
   update(dt: number, players: CatTarget[]) {
     this.t += dt;
     this.pounceCd = Math.max(0, this.pounceCd - dt);
+    this.recoverT = Math.max(0, this.recoverT - dt);
     if (this.boredT > 0) {
       this.boredT = Math.max(0, this.boredT - dt);
       if (this.boredT <= 0) this.bored = null;
     }
-    if (this.climb) {
+    if (this.snareT > 0) {
+      // 被绊线缠住：原地挣扎，暂停追击
+      this.snareT = Math.max(0, this.snareT - dt);
+      if (this.state === 'POUNCE') this.state = 'CHASE';
+      this.integrateVertical(dt);
+    } else if (this.lureT > 0) {
+      this.tickLure(dt);
+      this.integrateVertical(dt);
+    } else if (this.climb) {
       this.tickClimb(dt);
     } else {
       // 从平台边缘落下时可能贴住桌腿/家具，先脱困再继续 AI
@@ -100,6 +116,10 @@ export class ServerCat {
       this.integrateVertical(dt);
     }
     this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + 0.36, z: this.pos.z });
+  }
+
+  get position(): Vector3 {
+    return { x: this.pos.x, y: this.pos.y, z: this.pos.z };
   }
 
   snapshot(): CatSnapshot {
@@ -172,6 +192,69 @@ export class ServerCat {
     return true;
   }
 
+  // ---------------- 玩家甩线 ----------------
+
+  /** 被线团诱饵吸引：跑过去扑玩一会儿，期间忽略玩家。正在玩玩家时也会被引开 */
+  lure(x: number, z: number, duration = CONFIG.tease.lureTime) {
+    if (this.climb) {
+      // 放弃攀爬，落地后追诱饵
+      this.climb = null;
+      this.vy = 0;
+    }
+    if (this.state === 'PLAY') {
+      // 丢诱饵可以把猫从被抓的玩家身边引走
+      const p = this.playTarget;
+      this.playTarget = null;
+      if (p) this.onPlayEnd?.(p, this.pos, this.playWasExposed);
+    }
+    this.lurePos = { x, z };
+    this.lureT = duration;
+    this.snareT = 0;
+    this.recoverT = 0;
+    this.state = 'CHASE';
+    this.target = null;
+    this.t = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+  }
+
+  /** 被绊线缠住：原地挣扎一段时间，暂停移动 */
+  snare(duration = CONFIG.tease.snareTime) {
+    if (this.state === 'PLAY') return;
+    this.snareT = Math.max(this.snareT, duration);
+    this.lureT = 0;
+    this.lurePos = null;
+    if (this.state === 'POUNCE') this.state = 'CHASE';
+  }
+
+  private tickLure(dt: number) {
+    const lure = this.lurePos;
+    if (!lure) {
+      this.lureT = 0;
+      this.toPatrol();
+      return;
+    }
+    this.lureT -= dt;
+    const dx = lure.x - this.pos.x;
+    const dz = lure.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+
+    if (dist > 0.5) {
+      this.state = 'CHASE';
+      if (this.pos.y > 0.3) this.moveToward(lure.x, lure.z, 3.0, dt, 0.35);
+      else this.navigate(lure.x, lure.z, 3.0, dt, 0.35);
+      this.faceDir(dx / (dist || 1), dz / (dist || 1), dt, 12);
+    } else {
+      this.state = 'PLAY';
+      this.t += dt;
+    }
+
+    if (this.lureT <= 0) {
+      this.lurePos = null;
+      this.toPatrol();
+    }
+  }
+
   private tickPatrol(dt: number, players: CatTarget[]) {
     const seen = this.findVisible(players);
     if (seen) {
@@ -201,16 +284,25 @@ export class ServerCat {
     const dx = bp.x - this.pos.x;
     const dz = bp.z - this.pos.z;
     const dist = Math.hypot(dx, dz);
+
+    // 扑空后先懊恼地停一会儿，给玩家拉开距离的机会
+    if (this.recoverT > 0) {
+      if (dist > 1e-3) this.faceDir(dx / dist, dz / dist, dt, 8);
+      return;
+    }
+
     this.lostT = this.canSee(p) ? 0 : this.lostT + dt;
     if (this.lostT > 2.2) {
       this.toPatrol();
       return;
     }
 
-    // 目标钻进猫进不去的窄缝：在缝口等一会儿就放弃，避免原地顶墙
+    // 目标钻进猫进不去的窄缝：在缝口守一会儿就失去兴趣
     if (this.nav.distanceToWalkable(bp.x, bp.z) > 0.25) {
       this.unreachableT += dt;
-      if (this.unreachableT > 3) {
+      if (this.unreachableT > 2.6) {
+        this.bored = p;
+        this.boredT = Math.max(this.boredT, 3);
         this.toPatrol();
         return;
       }
@@ -271,6 +363,7 @@ export class ServerCat {
     }
     if (this.t >= CONFIG.cat.pounceDash) {
       this.pounceCd = CONFIG.cat.pounceCd;
+      this.recoverT = CONFIG.cat.pounceRecover;
       this.state = 'CHASE';
       this.t = 0;
     }

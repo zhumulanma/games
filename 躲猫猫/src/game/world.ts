@@ -7,6 +7,7 @@ import { YarnField, type YarnItem } from './yarnField';
 import { Cat } from './cat';
 import { deeplyWedged, rescueToFreeSpot } from '../shared/stuck';
 import { sfx } from '../audio/sfx';
+import { catVoice } from '../audio/catVoice';
 import { screenShake } from '../ui/hud';
 
 const ZERO = new THREE.Vector3();
@@ -35,6 +36,9 @@ export class GameWorld {
   private readonly windLines = new Map<Player, THREE.Line>();
   /** 下一次毛线雨倒计时 */
   private yarnRainT = CONFIG.events.yarnRainFirst;
+  /** 玩家布下的绊线与丢出的诱饵（仅本局） */
+  private readonly traps: { x: number; z: number; life: number; mesh: THREE.Mesh }[] = [];
+  private readonly decoys: { x: number; z: number; life: number; mesh: THREE.Mesh }[] = [];
 
   constructor(
     private readonly physics: RAPIER.World,
@@ -62,11 +66,16 @@ export class GameWorld {
 
     this.cat.onCatch = (p) => {
       this.toast(p === this.human ? '被猫抓住了！' : `${p.name} 被猫抓住`);
+      this.breakIncomingWind(p);
       this.clearWindLink(p);
+      // 被抓住时刷新「断开」冷却，保证能立刻丢诱饵自救
+      p.cds.cut = 0;
+      p.lastCut = false;
       if (p === this.human) screenShake(1.2);
     };
     this.cat.onPlayTick = (p, catPos, t, yaw) => this.setSafeHeldPosition(p, catPos, t, yaw);
     this.cat.onPlayEnd = (p, catPos, wasExposed) => this.onCatPlayEnd(p, catPos, wasExposed);
+    this.toast('提示：桌底、沙发底和书架缝，猫钻不进去');
   }
 
   get toastsView() {
@@ -109,9 +118,11 @@ export class GameWorld {
       const p = this.players[i];
       if (p.alive) this.checkImpact(p, before[i]);
     }
+    this.checkBumpSteal();
 
     this.fixStuck(dt);
     this.cat.update(dt, this.players);
+    this.updateTeaseObjects(dt);
     this.yarns.update(dt);
     this.checkKnockable();
 
@@ -136,7 +147,28 @@ export class GameWorld {
 
   private tickPlayer(p: Player, input: PlayerInput, dt: number) {
     p.exposeCd = Math.max(0, p.exposeCd - dt);
+    p.bumpCd = Math.max(0, p.bumpCd - dt);
+    p.teaseCd = Math.max(0, p.teaseCd - dt);
     for (const k of SKILLS) p.cds[k] = Math.max(0, p.cds[k] - dt);
+
+    const cutPressed = input.cut && !p.lastCut;
+    const trapPressed = input.trap && !p.lastTrap;
+    p.lastCut = input.cut;
+    p.lastTrap = input.trap;
+    // 「断开」：没有露出线头时不可用；露出线头（或被猫抓住）时，
+    // 被缠绕则断开连线，否则丢线团诱饵
+    if (
+      (cutPressed || (p.held && input.cut)) &&
+      p.alive &&
+      !p.woundBy &&
+      p.cds.cut <= 0 &&
+      p.canUseCut
+    ) {
+      this.tryTease(p, 'decoy');
+    }
+    if (trapPressed && p.alive && p.teaseCd <= 0) {
+      this.tryTease(p, 'trap');
+    }
 
     if (p.held) return;
     if (p.stun > 0) p.stun = Math.max(0, p.stun - dt);
@@ -209,6 +241,7 @@ export class GameWorld {
         p.woundBy = null;
         attacker.casting = null;
         attacker.stun = 0.4;
+        this.clearWindLink(attacker);
         sfx.tighten();
         this.toast(p === this.human ? '收紧了线头，挣脱缠绕' : `${p.name} 挣脱了缠绕`);
       }
@@ -221,6 +254,7 @@ export class GameWorld {
       p.woundBy = null;
       attacker.casting = null;
       attacker.stun = CONFIG.skills.cut.attackerStun;
+      this.clearWindLink(attacker);
 
       const lost = p.ball.takeOuterStrand(false);
       if (lost > 0) this.yarns.spawn(1, p.ball.position);
@@ -248,7 +282,6 @@ export class GameWorld {
         const lost = target.ball.takeOuterStrand();
         if (lost > 0) {
           p.ball.addStrand(lost);
-          target.woundBy = p;
           sfx.steal();
           this.toast(
             p === this.human
@@ -321,8 +354,13 @@ export class GameWorld {
 
   private syncWindEffects() {
     for (const [p, link] of this.windTargets) {
+      // 缠绕读条已结束/被打断时，连线必须立刻断开，避免残留在场上
+      if (!p.casting || p.casting.type !== 'wind') {
+        this.clearWindLink(p);
+        continue;
+      }
       if ((link.target && !link.target.alive) || (link.yarn && !this.yarns.items.includes(link.yarn))) {
-        if (p.casting?.type === 'wind') p.casting = null;
+        p.casting = null;
         this.clearWindLink(p);
         continue;
       }
@@ -361,7 +399,8 @@ export class GameWorld {
       }
       const wedged =
         deeplyWedged(this.physics, p.ball.body, p.ball.radius) ||
-        !this.room.ballFits(pos.x, pos.z, p.ball.radius);
+        !this.room.ballFits(pos.x, pos.z, p.ball.radius) ||
+        p.ball.radius * 2 > this.room.headroomAt(pos.x, pos.z) - 0.02;
       if (!wedged) {
         p.stuckT = 0;
         continue;
@@ -394,6 +433,152 @@ export class GameWorld {
     if (after > maxSpeedOf(p.diameter) * CONFIG.exposure.overspeedRatio) {
       p.exposeCd = CONFIG.exposure.rollCooldown;
       if (Math.random() < CONFIG.exposure.overspeedChance) this.exposePlayer(p, '滚得太快');
+    }
+  }
+
+  /** 大球高速撞小球：撞散对方最外层一根毛线，增加玩家之间的主动互动 */
+  private checkBumpSteal() {
+    for (let i = 0; i < this.players.length; i++) {
+      const a = this.players[i];
+      if (!a.alive || a.held || a.bumpCd > 0) continue;
+      for (let j = i + 1; j < this.players.length; j++) {
+        const b = this.players[j];
+        if (!b.alive || b.held || b.bumpCd > 0) continue;
+
+        const pa = a.ball.position;
+        const pb = b.ball.position;
+        if (Math.abs(pa.y - pb.y) > 0.45) continue;
+        const reach = a.ball.radius + b.ball.radius + 0.04;
+        const dist = Math.hypot(pa.x - pb.x, pa.z - pb.z);
+        if (dist > reach || dist < 1e-3) continue;
+
+        const big = a.diameter >= b.diameter ? a : b;
+        const small = big === a ? b : a;
+        if (big.diameter < small.diameter * CONFIG.match.bumpRatio) continue;
+
+        const va = a.ball.body.linvel();
+        const vb = b.ball.body.linvel();
+        if (Math.hypot(va.x - vb.x, va.z - vb.z) < CONFIG.match.bumpSpeed) continue;
+
+        const lost = small.ball.takeOuterStrand(false);
+        if (lost <= 0) continue;
+
+        a.bumpCd = CONFIG.match.bumpCooldown;
+        b.bumpCd = CONFIG.match.bumpCooldown;
+        this.yarns.spawn(1, small.ball.position);
+        sfx.impact();
+        if (big === this.human) {
+          this.toast(`撞散了 ${small.name} 的 ${lost.toFixed(1)} m 毛线`);
+        } else if (small === this.human) {
+          this.toast(`被 ${big.name} 撞散了 ${lost.toFixed(1)} m 毛线`);
+          screenShake(0.6);
+        }
+      }
+    }
+  }
+
+  /** 甩线：丢线团诱饵把猫引开，或在原地布下绊线 */
+  private tryTease(p: Player, mode: 'decoy' | 'trap') {
+    if (!p.alive) return;
+    const spent = p.ball.spendYarn(CONFIG.tease.cost);
+    if (spent < CONFIG.tease.cost - 1e-3) {
+      if (p === this.human) this.toast('至少留 2 根毛线才能甩线');
+      return;
+    }
+    const pos = p.ball.position;
+
+    if (mode === 'trap') {
+      p.teaseCd = CONFIG.tease.cooldown;
+      this.spawnTrap(pos.x, pos.z);
+      if (p === this.human) this.toast('在原地布下绊线');
+      sfx.windDone();
+      return;
+    }
+
+    // 诱饵由「断开」触发，共用断开的冷却
+    p.cds.cut = CONFIG.tease.cooldown;
+    const catPos = this.cat.position;
+    const dx = pos.x - catPos.x;
+    const dz = pos.z - catPos.z;
+    const l = Math.hypot(dx, dz) || 1;
+    let tx = THREE.MathUtils.clamp(
+      pos.x + (dx / l) * CONFIG.tease.decoyDist,
+      0.7,
+      CONFIG.world.width - 0.7,
+    );
+    let tz = THREE.MathUtils.clamp(
+      pos.z + (dz / l) * CONFIG.tease.decoyDist,
+      0.7,
+      CONFIG.world.depth - 0.7,
+    );
+    if (!this.room.isFree(tx, tz, 0.25)) {
+      tx = pos.x;
+      tz = pos.z;
+    }
+    // 被猫抓住时丢诱饵可以，但猫正忙着玩你，不会被吸引
+    if (!p.held) this.cat.lure(tx, tz);
+    this.spawnDecoy(tx, tz);
+    if (p === this.human) {
+      this.toast(p.held ? '丢出线团，但猫正按着你，不为所动' : '丢出线团，猫被吸引住了！');
+    }
+    sfx.windDone();
+  }
+
+  private spawnDecoy(x: number, z: number) {
+    const mesh = new THREE.Mesh(
+      new THREE.SphereGeometry(0.09, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xffd76a, roughness: 0.9 }),
+    );
+    mesh.position.set(x, 0.12, z);
+    mesh.castShadow = true;
+    this.scene.add(mesh);
+    this.decoys.push({ x, z, life: CONFIG.tease.decoyLife, mesh });
+  }
+
+  private spawnTrap(x: number, z: number) {
+    const mesh = new THREE.Mesh(
+      new THREE.TorusGeometry(0.2, 0.018, 6, 18),
+      new THREE.MeshBasicMaterial({ color: 0xff5a6a, transparent: true, opacity: 0.8 }),
+    );
+    mesh.rotation.x = -Math.PI / 2;
+    mesh.position.set(x, 0.03, z);
+    this.scene.add(mesh);
+    this.traps.push({ x, z, life: CONFIG.tease.trapLife, mesh });
+  }
+
+  private updateTeaseObjects(dt: number) {
+    const catPos = this.cat.position;
+    for (let i = this.traps.length - 1; i >= 0; i--) {
+      const t = this.traps[i];
+      t.life -= dt;
+      t.mesh.scale.setScalar(1 + Math.sin(t.life * 6) * 0.12);
+      let remove = t.life <= 0;
+      if (!remove && this.cat.state !== 'PLAY') {
+        if (Math.hypot(catPos.x - t.x, catPos.z - t.z) < CONFIG.tease.trapRadius) {
+          this.cat.snare();
+          sfx.warn();
+          this.toast('猫被绊线缠住了！');
+          remove = true;
+        }
+      }
+      if (remove) {
+        this.scene.remove(t.mesh);
+        t.mesh.geometry.dispose();
+        (t.mesh.material as THREE.Material).dispose();
+        this.traps.splice(i, 1);
+      }
+    }
+
+    for (let i = this.decoys.length - 1; i >= 0; i--) {
+      const d = this.decoys[i];
+      d.life -= dt;
+      d.mesh.rotation.y += dt * 2;
+      if (d.life <= 0) {
+        this.scene.remove(d.mesh);
+        d.mesh.geometry.dispose();
+        (d.mesh.material as THREE.Material).dispose();
+        this.decoys.splice(i, 1);
+      }
     }
   }
 
@@ -491,9 +676,18 @@ export class GameWorld {
 
   private eliminate(p: Player) {
     if (p.eliminated) return;
+    this.breakIncomingWind(p);
     this.clearWindLink(p);
     p.eliminate();
     this.toast(p === this.human ? '毛线被抢空，出局' : `${p.name} 出局`);
+  }
+
+  /** 打断“正在缠绕 p”的那名玩家，避免连线残留 */
+  private breakIncomingWind(p: Player) {
+    const attacker = p.woundBy;
+    if (!attacker) return;
+    attacker.casting = null;
+    this.clearWindLink(attacker);
   }
 
   private checkKnockable() {
@@ -516,6 +710,7 @@ export class GameWorld {
   private endMatch(reason: 'time' | 'last') {
     if (this.over) return;
     this.over = true;
+    catVoice.purrStop();
     const ranking = [...this.players].sort((a, b) => {
       if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
       return b.diameter - a.diameter;
@@ -528,7 +723,13 @@ export class GameWorld {
   // ---------------- 机器人 ----------------
 
   private botInput(p: Player, dt: number): PlayerInput {
-    const out: PlayerInput = { wish: new THREE.Vector3(), tighten: false, wind: false, cut: false };
+    const out: PlayerInput = {
+      wish: new THREE.Vector3(),
+      tighten: false,
+      wind: false,
+      cut: false,
+      trap: false,
+    };
     if (!p.alive || p.held || p.stun > 0) return out;
 
     if (p.woundBy) {

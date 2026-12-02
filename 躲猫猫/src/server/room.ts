@@ -51,6 +51,13 @@ export interface ClientConnection extends CatTarget {
   woundBy: ClientConnection | null;
   lastHeld: Record<SkillType, boolean>;
   exposeCd: number;
+  bumpCd: number;
+  /** 甩线输入与冷却 */
+  trap: boolean;
+  lastTrap: boolean;
+  /** 上一帧「断开」输入（未被缠住时会丢诱饵） */
+  lastCut: boolean;
+  teaseCd: number;
   stuckT: number;
   lastPosition: Vector3;
 }
@@ -70,6 +77,9 @@ export class GameRoom {
   private tick = 0;
   private interval: NodeJS.Timeout | null = null;
   private nextPlayerId = 1;
+  private nextTeaseId = 1;
+  private readonly traps: { id: number; x: number; z: number; life: number }[] = [];
+  private readonly decoys: { id: number; x: number; z: number; life: number }[] = [];
 
   constructor(code: string) {
     this.code = code;
@@ -84,7 +94,11 @@ export class GameRoom {
       client.held = true;
       client.casting = null;
       client.ball.beginHold();
+      this.breakIncomingWind(client);
       this.clearWindLink(client);
+      // 被抓住时刷新「断开」冷却，保证能立刻丢诱饵自救
+      client.cds.cut = 0;
+      client.lastCut = false;
       this.toast(`${client.name} 被猫抓住了`, 'warning');
     };
     this.cat.onPlayTick = (p, catPos, t, yaw) => {
@@ -156,6 +170,11 @@ export class GameRoom {
       woundBy: null,
       lastHeld: { tighten: false, wind: false, cut: false },
       exposeCd: 0,
+      bumpCd: 0,
+      trap: false,
+      lastTrap: false,
+      lastCut: false,
+      teaseCd: 0,
       stuckT: 0,
       lastPosition: { ...spawn },
     };
@@ -209,6 +228,7 @@ export class GameRoom {
       wind: !!msg.skills?.wind,
       cut: !!msg.skills?.cut,
     };
+    client.trap = !!msg.trap;
   }
 
   start() {
@@ -229,7 +249,14 @@ export class GameRoom {
     this.phase = 'running';
     this.timeLeft = CONFIG.match.duration;
     this.tick = 0;
-    for (const c of this.clients) c.input = { ...ZERO_INPUT };
+    this.traps.length = 0;
+    this.decoys.length = 0;
+    for (const c of this.clients) {
+      c.input = { ...ZERO_INPUT };
+      c.trap = false;
+      c.lastTrap = false;
+      c.lastCut = false;
+    }
     this.toast('游戏开始！', 'success');
     this.broadcastSnapshot();
   }
@@ -252,6 +279,8 @@ export class GameRoom {
       yarns: this.yarns.snapshots(),
       cat: this.cat.snapshot(),
       mopDown: this.room.mopDown,
+      traps: this.traps.map((t) => ({ id: t.id, x: t.x, z: t.z })),
+      decoys: this.decoys.map((d) => ({ id: d.id, x: d.x, z: d.z })),
     };
   }
 
@@ -269,9 +298,11 @@ export class GameRoom {
       const client = this.clients[i];
       if (!client.eliminated) this.checkImpact(client, before[i]);
     }
+    this.checkBumpSteal();
 
     this.fixStuck(DT);
     this.cat.update(DT, this.clients);
+    this.updateTeaseObjects(DT);
     this.yarns.update(DT);
     this.checkKnockable();
     this.timeLeft = Math.max(0, this.timeLeft - DT);
@@ -286,7 +317,29 @@ export class GameRoom {
 
   private tickPlayer(p: ClientConnection, input: PlayerInput, dt: number) {
     p.exposeCd = Math.max(0, p.exposeCd - dt);
+    p.bumpCd = Math.max(0, p.bumpCd - dt);
+    p.teaseCd = Math.max(0, p.teaseCd - dt);
     for (const k of SKILLS) p.cds[k] = Math.max(0, p.cds[k] - dt);
+
+    const cutPressed = input.cut && !p.lastCut;
+    const trapPressed = p.trap && !p.lastTrap;
+    p.lastCut = input.cut;
+    p.lastTrap = p.trap;
+    // 「断开」：没有露出线头时不可用；露出线头（或被猫抓住）时，
+    // 被缠绕则断开连线，否则丢线团诱饵
+    if (
+      (cutPressed || (p.held && input.cut)) &&
+      !p.eliminated &&
+      !p.woundBy &&
+      p.cds.cut <= 0 &&
+      (p.exposed || p.held)
+    ) {
+      this.tryTease(p, 'decoy');
+    }
+    if (trapPressed && !p.eliminated && p.teaseCd <= 0) {
+      this.tryTease(p, 'trap');
+    }
+
     if (p.held) return;
     if (p.stun > 0) p.stun = Math.max(0, p.stun - dt);
     if (this.canAct(p)) this.tickSkills(p, input, dt);
@@ -384,7 +437,6 @@ export class GameRoom {
         const lost = target.ball.takeOuterStrand();
         if (lost > 0) {
           p.ball.addStrand(lost);
-          target.woundBy = p;
           this.toast(`${p.name} 从 ${target.name} 身上缠走 ${lost.toFixed(1)} m`, 'warning');
           if (target.ball.strands.length === 0) this.eliminate(target);
         }
@@ -430,6 +482,14 @@ export class GameRoom {
     }
   }
 
+  /** 打断“正在缠绕 p”的那名玩家 */
+  private breakIncomingWind(p: ClientConnection) {
+    const attacker = p.woundBy;
+    if (!attacker) return;
+    attacker.casting = null;
+    this.clearWindLink(attacker);
+  }
+
   private pushApart(a: ClientConnection, b: ClientConnection) {
     const pa = a.ball.position;
     const pb = b.ball.position;
@@ -455,7 +515,8 @@ export class GameRoom {
       }
       const wedged =
         deeplyWedged(this.physics, c.ball.body, c.ball.radius) ||
-        !this.room.ballFits(pos.x, pos.z, c.ball.radius);
+        !this.room.ballFits(pos.x, pos.z, c.ball.radius) ||
+        c.ball.radius * 2 > this.room.headroomAt(pos.x, pos.z) - 0.02;
       if (!wedged) {
         c.stuckT = 0;
         continue;
@@ -489,6 +550,104 @@ export class GameRoom {
     this.toast(`${p.name} 露出线头了（${reason}）`, 'warning');
   }
 
+  /** 大球高速撞小球：撞散对方最外层一根毛线 */
+  private checkBumpSteal() {
+    for (let i = 0; i < this.clients.length; i++) {
+      const a = this.clients[i];
+      if (a.eliminated || a.held || a.bumpCd > 0) continue;
+      for (let j = i + 1; j < this.clients.length; j++) {
+        const b = this.clients[j];
+        if (b.eliminated || b.held || b.bumpCd > 0) continue;
+        const pa = a.ball.position;
+        const pb = b.ball.position;
+        if (Math.abs(pa.y - pb.y) > 0.45) continue;
+        const reach = a.ball.radius + b.ball.radius + 0.04;
+        const dist = Math.hypot(pa.x - pb.x, pa.z - pb.z);
+        if (dist > reach || dist < 1e-3) continue;
+
+        const big = a.ball.diameter >= b.ball.diameter ? a : b;
+        const small = big === a ? b : a;
+        if (big.ball.diameter < small.ball.diameter * CONFIG.match.bumpRatio) continue;
+
+        const va = a.ball.body.linvel();
+        const vb = b.ball.body.linvel();
+        if (Math.hypot(va.x - vb.x, va.z - vb.z) < CONFIG.match.bumpSpeed) continue;
+
+        const lost = small.ball.takeOuterStrand(false);
+        if (lost <= 0) continue;
+
+        a.bumpCd = CONFIG.match.bumpCooldown;
+        b.bumpCd = CONFIG.match.bumpCooldown;
+        this.yarns.spawn(1, small.ball.position);
+        this.toast(
+          `${big.name} 撞散了 ${small.name} 的 ${lost.toFixed(1)} m 毛线`,
+          'warning',
+        );
+      }
+    }
+  }
+
+  /** 未被缠住时按「断开」：猫近丢线团诱饵，猫远在原地布绊线 */
+  private tryTease(p: ClientConnection, mode: 'decoy' | 'trap') {
+    if (p.eliminated) return;
+    const spent = p.ball.spendYarn(CONFIG.tease.cost);
+    if (spent < CONFIG.tease.cost - 1e-3) {
+      this.toast('至少留 2 根毛线才能甩线', 'info', p.playerId);
+      return;
+    }
+    const pos = p.ball.position;
+
+    if (mode === 'trap') {
+      p.teaseCd = CONFIG.tease.cooldown;
+      this.traps.push({ id: this.nextTeaseId++, x: pos.x, z: pos.z, life: CONFIG.tease.trapLife });
+      this.toast('在原地布下绊线', 'success', p.playerId);
+      return;
+    }
+
+    // 诱饵由「断开」触发，共用断开的冷却
+    p.cds.cut = CONFIG.tease.cooldown;
+    const catPos = this.cat.position;
+    const dx = pos.x - catPos.x;
+    const dz = pos.z - catPos.z;
+    const l = Math.hypot(dx, dz) || 1;
+    let tx = clamp(pos.x + (dx / l) * CONFIG.tease.decoyDist, 0.7, CONFIG.world.width - 0.7);
+    let tz = clamp(pos.z + (dz / l) * CONFIG.tease.decoyDist, 0.7, CONFIG.world.depth - 0.7);
+    if (!this.room.isFree(tx, tz, 0.25)) {
+      tx = pos.x;
+      tz = pos.z;
+    }
+    // 被猫抓住时丢诱饵可以，但猫正忙着玩你，不会被吸引
+    if (!p.held) this.cat.lure(tx, tz);
+    this.decoys.push({ id: this.nextTeaseId++, x: tx, z: tz, life: CONFIG.tease.decoyLife });
+    this.toast(
+      p.held ? '丢出线团，但猫正按着你，不为所动' : '丢出线团，猫被吸引住了！',
+      p.held ? 'info' : 'success',
+      p.playerId,
+    );
+  }
+
+  private updateTeaseObjects(dt: number) {
+    const catPos = this.cat.position;
+    for (let i = this.traps.length - 1; i >= 0; i--) {
+      const t = this.traps[i];
+      t.life -= dt;
+      if (t.life <= 0) {
+        this.traps.splice(i, 1);
+        continue;
+      }
+      if (this.cat.state === 'PLAY') continue;
+      if (Math.hypot(catPos.x - t.x, catPos.z - t.z) < CONFIG.tease.trapRadius) {
+        this.cat.snare();
+        this.traps.splice(i, 1);
+        this.toast('猫被绊线缠住了！', 'warning');
+      }
+    }
+    for (let i = this.decoys.length - 1; i >= 0; i--) {
+      this.decoys[i].life -= dt;
+      if (this.decoys[i].life <= 0) this.decoys.splice(i, 1);
+    }
+  }
+
   private onCatPlayEnd(p: ClientConnection, catPos: Vector3, wasExposed: boolean) {
     let drops = 0;
     const count = wasExposed
@@ -511,6 +670,7 @@ export class GameRoom {
 
   private eliminate(p: ClientConnection) {
     if (p.eliminated) return;
+    this.breakIncomingWind(p);
     this.clearWindLink(p);
     p.lastPosition = { ...p.ball.position };
     p.eliminated = true;
@@ -551,6 +711,8 @@ export class GameRoom {
       cat: this.cat.snapshot(),
       yarns: this.yarns.snapshots(),
       mopDown: this.room.mopDown,
+      traps: this.traps.map((t) => ({ id: t.id, x: t.x, z: t.z })),
+      decoys: this.decoys.map((d) => ({ id: d.id, x: d.x, z: d.z })),
     };
     this.broadcast(snapshot);
   }
@@ -579,6 +741,7 @@ export class GameRoom {
         ack: c.ackedSeq,
         stun: c.stun,
         cooldowns: { ...c.cds },
+        teaseCd: c.teaseCd,
         casting: c.casting ? { type: c.casting.type, progress: Math.min(1, c.casting.t / SKILL_CAST[c.casting.type]) } : null,
       };
     });

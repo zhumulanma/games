@@ -10,6 +10,8 @@ export interface PlayerInput {
   tighten: boolean;
   wind: boolean;
   cut: boolean;
+  /** 甩线：原地布绊线 */
+  trap: boolean;
 }
 
 export const SKILL_CAST: Record<SkillType, number> = {
@@ -46,6 +48,14 @@ export class Player {
   woundBy: Player | null = null;
   /** 露出线头的随机判定冷却 */
   exposeCd = 0;
+  /** 被其他玩家撞击抢线的冷却 */
+  bumpCd = 0;
+  /** 甩线（诱饵/绊线）冷却 */
+  teaseCd = 0;
+  /** 上一帧甩线输入，用于点击沿 */
+  lastTrap = false;
+  /** 上一帧「断开」输入（未被缠住时会丢诱饵） */
+  lastCut = false;
   /** 被卡在夹缝里的持续时间 */
   stuckT = 0;
   /** 上一帧技能输入，用于点击沿和距离提示 */
@@ -79,6 +89,11 @@ export class Player {
 
   get canAct(): boolean {
     return !this.eliminated && !this.held && this.stun <= 0;
+  }
+
+  /** 「断开」是否可用：只有露出线头或被猫抓住时可用 */
+  get canUseCut(): boolean {
+    return this.alive && (this.exposed || this.held);
   }
 
   setExposed(v: boolean) {

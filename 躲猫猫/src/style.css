@@ -214,9 +214,10 @@ body {
   position: absolute;
   right: max(18px, env(safe-area-inset-right));
   bottom: max(26px, env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: repeat(2, 72px);
+  gap: 10px;
+  justify-items: center;
   pointer-events: auto;
 }
 
@@ -260,6 +261,13 @@ body {
 .skill.cooling {
   opacity: 0.42;
   border-color: rgba(255, 255, 255, 0.08);
+}
+
+.skill.disabled {
+  opacity: 0.28;
+  filter: grayscale(0.9);
+  border-color: rgba(255, 255, 255, 0.06);
+  pointer-events: none;
 }
 
 #endcard {
@@ -451,6 +459,47 @@ body {
   outline: none;
   border-color: #ffd700;
   background: rgba(255, 255, 255, 0.08);
+}
+
+.voice-picker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 18px;
+  padding-top: 16px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 13px;
+  white-space: nowrap;
+}
+
+.voice-picker select {
+  flex: 1;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  background: rgba(255, 255, 255, 0.06);
+  color: #eee;
+  font-family: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.voice-picker .voice-preview {
+  display: inline-block;
+  width: auto;
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffd700;
+}
+
+.voice-picker .voice-preview:hover {
+  background: rgba(255, 215, 0, 0.18);
+  color: #fff;
 }
 
 .room-code {

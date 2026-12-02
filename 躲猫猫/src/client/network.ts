@@ -110,7 +110,13 @@ export class NetworkClient {
   }
 
   /** 返回本次输入序号，供客户端预测和解使用 */
-  sendInput(moveX: number, moveY: number, yaw: number, skills: Record<SkillType, boolean>): number {
+  sendInput(
+    moveX: number,
+    moveY: number,
+    yaw: number,
+    skills: Record<SkillType, boolean>,
+    trap = false,
+  ): number {
     if (!this.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return 0;
     const msg: InputMessage = {
       type: 'input',
@@ -119,6 +125,7 @@ export class NetworkClient {
       moveY,
       yaw,
       skills: { ...skills },
+      trap,
     };
     this.ws.send(JSON.stringify(msg));
     return msg.seq;

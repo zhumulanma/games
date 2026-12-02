@@ -1,6 +1,10 @@
 import * as THREE from 'three';
 import { makeExposedThread, makeYarnTexture } from '../player/ball';
 import type { CatSnapshot, YarnSnapshot } from '../shared/protocol';
+import { CatModel, type CatAnimState } from '../game/catModel';
+import { CONFIG } from '../config';
+import { sfx } from '../audio/sfx';
+import { catVoice } from '../audio/catVoice';
 
 /** 联机毛线球纯渲染视图 */
 export class BallView {
@@ -65,49 +69,110 @@ export class BallView {
   }
 }
 
-/** 与单人猫造型一致的纯渲染视图 */
+/** 联机猫视图：与服务端状态同步的骨骼动画 + 叫声 */
 export class CatView {
   readonly group = new THREE.Group();
+  private readonly model = new CatModel();
+  private state: CatAnimState = 'PATROL';
+  private stateT = 0;
+  private readonly prevPos = new THREE.Vector3();
+  private hasPos = false;
+  private speed = 0;
+  private meowT = 6 + Math.random() * 8;
+  private batT = 0;
+  private playFxIndex = 0;
+  private readonly playFxAt = [0.08, 0.86, 1.78];
+  private pounceDashFx = false;
 
   constructor(scene: THREE.Scene) {
-    const fur = new THREE.MeshStandardMaterial({ color: 0xd98e3f, roughness: 0.9 });
-    const cream = new THREE.MeshStandardMaterial({ color: 0xf4e3c9, roughness: 0.9 });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x27272c, roughness: 0.55 });
-    const addSphere = (color: THREE.Material, radius: number, x: number, y: number, z: number, scale?: [number, number, number]) => {
-      const mesh = new THREE.Mesh(new THREE.SphereGeometry(radius, 16, 12), color);
-      mesh.position.set(x, y, z);
-      if (scale) mesh.scale.set(...scale);
-      mesh.castShadow = true;
-      this.group.add(mesh);
-    };
-    addSphere(fur, 0.24, 0, 0.42, 0, [1.45, 0.95, 1]);
-    addSphere(cream, 0.15, 0, 0.38, 0.16, [1, 0.9, 0.9]);
-    addSphere(fur, 0.155, 0, 0.55, 0.33);
-    addSphere(cream, 0.07, 0, 0.5, 0.45);
-    for (const dx of [-0.09, 0.09]) {
-      const ear = new THREE.Mesh(new THREE.ConeGeometry(0.062, 0.11, 4), fur);
-      ear.position.set(dx, 0.68, 0.32);
-      ear.rotation.z = dx > 0 ? -0.2 : 0.2;
-      this.group.add(ear);
-      addSphere(dark, 0.026, dx < 0 ? -0.062 : 0.062, 0.575, 0.455);
-    }
-    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.022, 0.52, 8), fur);
-    tail.position.set(0, 0.58, -0.33);
-    tail.rotation.x = -0.9;
-    this.group.add(tail);
-    for (const dx of [-0.14, 0.14]) {
-      for (const dz of [-0.16, 0.18]) {
-        const leg = new THREE.Mesh(new THREE.BoxGeometry(0.075, 0.26, 0.075), fur);
-        leg.position.set(dx, 0.14, dz);
-        this.group.add(leg);
-      }
-    }
+    this.group.add(this.model.group);
     scene.add(this.group);
   }
 
-  update(cat: CatSnapshot) {
+  update(cat: CatSnapshot, dt: number, lookAt?: THREE.Vector3 | null) {
+    if (!this.hasPos) {
+      this.prevPos.set(cat.x, cat.y, cat.z);
+      this.hasPos = true;
+    }
+    const inst = Math.hypot(cat.x - this.prevPos.x, cat.z - this.prevPos.z) / Math.max(dt, 1e-4);
+    this.speed += (Math.min(inst, 8) - this.speed) * Math.min(1, dt * 12);
+    this.prevPos.set(cat.x, cat.y, cat.z);
+
+    const state = cat.state as CatAnimState;
+    if (state !== this.state) {
+      this.onStateChange(state);
+      this.state = state;
+      this.stateT = 0;
+      this.pounceDashFx = false;
+    }
+    this.stateT += dt;
+
+    // 扑击蓄力结束、冲刺开始
+    if (state === 'POUNCE' && !this.pounceDashFx && this.stateT >= CONFIG.cat.pounceWindup) {
+      this.pounceDashFx = true;
+      catVoice.hiss();
+      catVoice.growl();
+      sfx.swipe();
+      this.model.voice('hiss');
+    }
+
+    if (state === 'PATROL') {
+      this.meowT -= dt;
+      if (this.meowT <= 0) {
+        this.meowT = 7 + Math.random() * 9;
+        catVoice.meow(0);
+        this.model.voice('meow');
+      }
+    } else if (state === 'PLAY') {
+      while (this.playFxIndex < this.playFxAt.length && this.stateT >= this.playFxAt[this.playFxIndex]) {
+        if (this.playFxIndex % 2 === 0) {
+          catVoice.meow(0.12);
+          this.model.voice('meow');
+        } else {
+          catVoice.chirp();
+          this.model.voice('chirp');
+        }
+        this.playFxIndex++;
+      }
+      this.batT -= dt;
+      if (this.batT <= 0) {
+        this.batT = 0.36;
+        catVoice.toy();
+      }
+    }
+
     this.group.position.set(cat.x, cat.y, cat.z);
     this.group.rotation.y = cat.yaw;
+    this.model.update(dt, {
+      state,
+      pouncePhase: state === 'POUNCE' ? (this.stateT < CONFIG.cat.pounceWindup ? 'windup' : 'dash') : undefined,
+      speed: this.speed,
+      t: this.stateT,
+      lookAt: lookAt ?? null,
+    });
+  }
+
+  private onStateChange(next: CatAnimState) {
+    if (next === 'CHASE') {
+      catVoice.yowl();
+      this.model.voice('chirp');
+    } else if (next === 'POUNCE') {
+      sfx.chatter();
+      this.model.voice('chatter');
+    } else if (next === 'PLAY') {
+      catVoice.purrStart();
+      catVoice.meow(0.6);
+      this.model.voice('meow');
+      this.playFxIndex = 0;
+      this.batT = 0.2;
+    } else if (this.state === 'PLAY') {
+      catVoice.purrStop();
+    }
+    if (this.state === 'POUNCE' && next === 'CHASE') {
+      // 扑空：落地 + 懊恼叫声
+      catVoice.landing();
+      catVoice.pain();
+    }
   }
 }
 
