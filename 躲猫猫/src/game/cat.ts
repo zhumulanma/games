@@ -1,0 +1,716 @@
+import * as THREE from 'three';
+import RAPIER from '@dimforge/rapier3d-compat';
+import { CONFIG, clamp } from '../config';
+import type { Player } from './player';
+import type { Room } from '../scene/room';
+import { NavGrid, type NavPoint } from '../shared/navGrid';
+import { sfx } from '../audio/sfx';
+
+export type CatState = 'PATROL' | 'CHASE' | 'POUNCE' | 'PLAY' | 'RETREAT';
+
+const { width: W, depth: D } = CONFIG.world;
+
+function lerpAngle(a: number, b: number, t: number): number {
+  let d = (b - a) % (Math.PI * 2);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  return a + d * t;
+}
+
+/** 由系统控制的猫：巡逻 → 追击 → 扑击 → 抓住玩耍 */
+export class Cat {
+  readonly group = new THREE.Group();
+  readonly body: RAPIER.RigidBody;
+
+  state: CatState = 'PATROL';
+  target: Player | null = null;
+
+  onCatch?: (p: Player) => void;
+  onPlayTick?: (p: Player, catPos: THREE.Vector3, t: number, yaw: number) => void;
+  onPlayEnd?: (p: Player, catPos: THREE.Vector3, wasExposed: boolean) => void;
+
+  private readonly pos = new THREE.Vector3(6, 0, 1.0);
+  private yaw = 0;
+  private t = 0;
+  private goal = new THREE.Vector3(6, 0, 1.0);
+  private patrolTimer = 0;
+  private playTarget: Player | null = null;
+  /** 抓住瞬间是否已经露出线头（决定损失根数） */
+  private playWasExposed = false;
+  private bored: Player | null = null;
+  /** 厌烦剩余时间：期间完全忽略该玩家 */
+  private boredT = 0;
+  private lostT = 0;
+  private pounceCd = 0;
+  private pouncePhase: 'windup' | 'dash' = 'windup';
+  private readonly pounceDir = new THREE.Vector3(0, 0, 1);
+  private bob = 0;
+
+  private readonly nav: NavGrid;
+  private path: NavPoint[] = [];
+  private pathIndex = 0;
+  private repathT = 0;
+  private stuckT = 0;
+  private stuckCount = 0;
+  private unreachableT = 0;
+
+  /** 攀爬/跳跃过渡 */
+  private climb: {
+    t: number;
+    fx: number;
+    fy: number;
+    fz: number;
+    tx: number;
+    ty: number;
+    tz: number;
+  } | null = null;
+  private vy = 0;
+
+  private readonly telegraph: THREE.Mesh;
+
+  constructor(
+    private readonly physics: RAPIER.World,
+    private readonly room: Room,
+    scene: THREE.Scene,
+  ) {
+    this.body = physics.createRigidBody(
+      RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(this.pos.x, 0.48, this.pos.z),
+    );
+    physics.createCollider(RAPIER.ColliderDesc.capsule(0.18, 0.3).setFriction(0.6), this.body);
+
+    this.nav = new NavGrid(W, D, (x, z, r) => room.isFreeForCat(x, z, r), CONFIG.cat.agentRadius, CONFIG.cat.navCell);
+    this.buildMesh();
+    this.telegraph = new THREE.Mesh(
+      new THREE.RingGeometry(0.38, 0.56, 28),
+      new THREE.MeshBasicMaterial({
+        color: 0xff5a4a,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.telegraph.rotation.x = -Math.PI / 2;
+    this.telegraph.visible = false;
+    scene.add(this.telegraph);
+    this.group.position.copy(this.pos);
+    scene.add(this.group);
+    this.pickGoal();
+  }
+
+  get position(): THREE.Vector3 {
+    return new THREE.Vector3(this.pos.x, this.pos.y, this.pos.z);
+  }
+
+  private buildMesh() {
+    const fur = new THREE.MeshStandardMaterial({ color: 0xd98e3f, roughness: 0.9 });
+    const cream = new THREE.MeshStandardMaterial({ color: 0xf4e3c9, roughness: 0.9 });
+    const dark = new THREE.MeshStandardMaterial({ color: 0x27272c, roughness: 0.55 });
+
+    const body = new THREE.Mesh(new THREE.SphereGeometry(0.24, 16, 12), fur);
+    body.scale.set(1.45, 0.95, 1.0);
+    body.position.set(0, 0.42, 0);
+    body.castShadow = true;
+    this.group.add(body);
+
+    const chest = new THREE.Mesh(new THREE.SphereGeometry(0.15, 14, 10), cream);
+    chest.scale.set(1.0, 0.9, 0.9);
+    chest.position.set(0, 0.38, 0.16);
+    this.group.add(chest);
+
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 12), fur);
+    head.position.set(0, 0.55, 0.33);
+    head.castShadow = true;
+    this.group.add(head);
+
+    const muzzle = new THREE.Mesh(new THREE.SphereGeometry(0.07, 12, 8), cream);
+    muzzle.position.set(0, 0.5, 0.45);
+    this.group.add(muzzle);
+
+    const earGeo = new THREE.ConeGeometry(0.062, 0.11, 4);
+    for (const dx of [-0.09, 0.09]) {
+      const ear = new THREE.Mesh(earGeo, fur);
+      ear.position.set(dx, 0.68, 0.32);
+      ear.rotation.z = dx > 0 ? -0.2 : 0.2;
+      ear.castShadow = true;
+      this.group.add(ear);
+    }
+
+    const eyeGeo = new THREE.SphereGeometry(0.026, 8, 6);
+    for (const dx of [-0.062, 0.062]) {
+      const eye = new THREE.Mesh(eyeGeo, dark);
+      eye.position.set(dx, 0.575, 0.455);
+      this.group.add(eye);
+    }
+
+    // 尾巴
+    const tail = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.022, 0.52, 8), fur);
+    tail.position.set(0, 0.58, -0.33);
+    tail.rotation.x = -0.9;
+    tail.castShadow = true;
+    this.group.add(tail);
+
+    // 四条腿
+    const legGeo = new THREE.BoxGeometry(0.075, 0.26, 0.075);
+    for (const dx of [-0.14, 0.14]) {
+      for (const dz of [-0.16, 0.18]) {
+        const leg = new THREE.Mesh(legGeo, fur);
+        leg.position.set(dx, 0.14, dz);
+        leg.castShadow = true;
+        this.group.add(leg);
+      }
+    }
+  }
+
+  update(dt: number, players: Player[]) {
+    this.t += dt;
+    this.bob += dt;
+    this.pounceCd = Math.max(0, this.pounceCd - dt);
+    if (this.boredT > 0) {
+      this.boredT = Math.max(0, this.boredT - dt);
+      if (this.boredT <= 0) this.bored = null;
+    }
+
+    if (this.climb) {
+      this.tickClimb(dt);
+    } else {
+      // 从平台边缘落下时可能贴住桌腿/家具，先脱困再继续 AI
+      if (this.state !== 'PLAY') this.rescueFromOverlap();
+      switch (this.state) {
+        case 'PATROL':
+          this.tickPatrol(dt, players);
+          break;
+        case 'CHASE':
+          this.tickChase(dt, players);
+          break;
+        case 'POUNCE':
+          this.tickPounce(dt);
+          break;
+        case 'PLAY':
+          this.tickPlay();
+          break;
+        case 'RETREAT':
+          this.tickRetreat(dt);
+          break;
+      }
+      this.integrateVertical(dt);
+      this.updateTelegraph();
+    }
+
+    this.group.position.set(this.pos.x, this.pos.y, this.pos.z);
+    this.group.rotation.y = this.yaw;
+    if (this.state === 'PLAY') {
+      // 玩耍时猫身起伏并左右拍打
+      this.group.position.y += Math.abs(Math.sin(this.bob * 8)) * 0.07;
+      this.group.rotation.z = Math.sin(this.bob * 10) * 0.06;
+    } else {
+      this.group.rotation.z = 0;
+    }
+    this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + 0.48, z: this.pos.z });
+  }
+
+  // ---------------- 垂直：攀爬与下落 ----------------
+
+  private tickClimb(dt: number) {
+    const c = this.climb;
+    if (!c) return;
+    c.t += dt;
+    const u = Math.min(1, c.t / CONFIG.cat.climbDur);
+    this.pos.x = c.fx + (c.tx - c.fx) * u;
+    this.pos.z = c.fz + (c.tz - c.fz) * u;
+    const base = c.fy + (c.ty - c.fy) * u;
+    this.pos.y = base + CONFIG.cat.climbPeak * 4 * u * (1 - u);
+    const dx = c.tx - c.fx;
+    const dz = c.tz - c.fz;
+    if (Math.hypot(dx, dz) > 1e-3) this.faceDir(dx, dz, dt, 14);
+    if (u >= 1) {
+      this.pos.y = c.ty;
+      this.vy = 0;
+      this.climb = null;
+    }
+  }
+
+  private integrateVertical(dt: number) {
+    const ground = this.room.groundHeightAt(this.pos.x, this.pos.z);
+    if (this.pos.y > ground + 0.02) {
+      this.vy += CONFIG.world.gravity * dt;
+      this.pos.y += this.vy * dt;
+      if (this.pos.y <= ground) {
+        this.pos.y = ground;
+        this.vy = 0;
+      }
+    } else if (this.pos.y < ground) {
+      // 走进平台边缘时直接抬到台面，避免陷入家具
+      this.pos.y = ground;
+      this.vy = 0;
+    } else {
+      this.vy = 0;
+    }
+  }
+
+  /** 目标站在更高的家具上时，起跳攀爬到其所在平台 */
+  private tryClimb(p: Player): boolean {
+    const bp = p.ball.position;
+    const foot = bp.y - p.ball.radius;
+    const rise = foot - this.pos.y;
+    if (rise < 0.2 || rise > CONFIG.cat.climbHeight) return false;
+    if (Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z) > 2.5) return false;
+
+    const plat = this.room.platformAt(bp.x, bp.z);
+    if (!plat || plat.top <= this.pos.y + 0.2) return false;
+
+    const insetX = Math.min(0.25, ((plat.x1 - plat.x0) / 2) * 0.8);
+    const insetZ = Math.min(0.25, ((plat.z1 - plat.z0) / 2) * 0.8);
+    const tx = clamp(bp.x, plat.x0 + insetX, plat.x1 - insetX);
+    const tz = clamp(bp.z, plat.z0 + insetZ, plat.z1 - insetZ);
+
+    this.climb = { t: 0, fx: this.pos.x, fy: this.pos.y, fz: this.pos.z, tx, ty: plat.top, tz };
+    sfx.catJump();
+    return true;
+  }
+
+  private updateTelegraph() {
+    if (this.state !== 'POUNCE' || this.pouncePhase !== 'windup') {
+      this.telegraph.visible = false;
+      return;
+    }
+    const k = Math.min(1, this.t / CONFIG.cat.pounceWindup);
+    this.telegraph.visible = true;
+    this.telegraph.position.set(
+      this.pos.x + this.pounceDir.x * 0.9,
+      this.pos.y + 0.03,
+      this.pos.z + this.pounceDir.z * 0.9,
+    );
+    this.telegraph.scale.setScalar(0.7 + k * 0.6);
+    (this.telegraph.material as THREE.MeshBasicMaterial).opacity = 0.25 + k * 0.5;
+  }
+
+  // ---------------- 状态 ----------------
+
+  private tickPatrol(dt: number, players: Player[]) {
+    this.refreshBored();
+    const seen = this.findVisible(players);
+    if (seen) {
+      this.state = 'CHASE';
+      this.target = seen;
+      this.lostT = 0;
+      this.t = 0;
+      return;
+    }
+
+    this.patrolTimer -= dt;
+    if (this.patrolTimer <= 0 || Math.hypot(this.goal.x - this.pos.x, this.goal.z - this.pos.z) < 0.45) {
+      this.pickGoal();
+    }
+    this.navigate(this.goal.x, this.goal.z, CONFIG.cat.patrolSpeed, dt, 0.4);
+  }
+
+  private tickChase(dt: number, players: Player[]) {
+    const p = this.target;
+    if (!p || !p.alive || p.held) {
+      this.toPatrol();
+      return;
+    }
+    if (!this.canSee(p) && this.findVisible(players)) {
+      // 视野内出现更近的目标时切换
+      this.target = this.findVisible(players);
+    }
+
+    const bp = p.ball.position;
+    const dx = bp.x - this.pos.x;
+    const dz = bp.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+
+    this.lostT = this.canSee(p) ? 0 : this.lostT + dt;
+    if (this.lostT > 2.2) {
+      this.toPatrol();
+      return;
+    }
+
+    // 目标钻进猫进不去的窄缝：在缝口等一会儿就放弃，避免原地顶墙
+    if (this.nav.distanceToWalkable(bp.x, bp.z) > 0.25) {
+      this.unreachableT += dt;
+      if (this.unreachableT > 3) {
+        this.toPatrol();
+        return;
+      }
+    } else {
+      this.unreachableT = 0;
+    }
+
+    const dy = bp.y - p.ball.radius - this.pos.y;
+
+    // 目标站在更高的家具上：起跳攀爬
+    if (dy > 0.2 && this.tryClimb(p)) return;
+
+    // 贴到目标身边直接抓住，避免站在原地的高台目标无法被处理
+    if (!p.held && dy <= CONFIG.cat.catchHeight && dy >= -0.35 && dist < CONFIG.cat.catchRadius * 0.75) {
+      this.catch(p);
+      return;
+    }
+
+    if (dy <= CONFIG.cat.catchHeight && dist < CONFIG.cat.pounceRange && this.pounceCd <= 0 && dist > 1e-3) {
+      this.state = 'POUNCE';
+      this.pouncePhase = 'windup';
+      this.t = 0;
+      this.pounceDir.set(dx / dist, 0, dz / dist);
+      sfx.pounce();
+      return;
+    }
+
+    // 已在平台上时直线追击；地面则走 A* 绕开家具
+    if (this.pos.y > 0.3) this.moveToward(bp.x, bp.z, CONFIG.cat.chaseSpeed, dt, 0.45);
+    else this.navigate(bp.x, bp.z, CONFIG.cat.chaseSpeed, dt, 0.45);
+  }
+
+  private tickPounce(dt: number) {
+    const p = this.target;
+    if (!p || !p.alive) {
+      this.toPatrol();
+      return;
+    }
+
+    if (this.pouncePhase === 'windup') {
+      this.faceDir(this.pounceDir.x, this.pounceDir.z, dt, 18);
+      if (this.t >= CONFIG.cat.pounceWindup) {
+        this.pouncePhase = 'dash';
+        this.t = 0;
+      }
+      return;
+    }
+
+    const speed = CONFIG.cat.pounceDist / CONFIG.cat.pounceDash;
+    this.moveSafely(this.pounceDir.x, this.pounceDir.z, speed * dt);
+
+    const bp = p.ball.position;
+    const dy = bp.y - p.ball.radius - this.pos.y;
+    if (
+      !p.held &&
+      dy <= CONFIG.cat.catchHeight &&
+      dy >= -2 &&
+      Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z) < CONFIG.cat.catchRadius
+    ) {
+      this.catch(p);
+      return;
+    }
+
+    if (this.t >= CONFIG.cat.pounceDash) {
+      this.pounceCd = CONFIG.cat.pounceCd;
+      this.state = 'CHASE';
+      this.t = 0;
+    }
+  }
+
+  private tickPlay() {
+    const p = this.playTarget;
+    if (!p || !p.alive) {
+      this.playTarget = null;
+      this.toPatrol();
+      return;
+    }
+    this.onPlayTick?.(p, this.pos, this.t, this.yaw);
+
+    if (this.t >= CONFIG.cat.playDuration) {
+      this.playTarget = null;
+      this.onPlayEnd?.(p, this.pos, this.playWasExposed);
+      this.target = null;
+      this.bored = p;
+      this.boredT = CONFIG.cat.boredCooldown;
+      this.state = 'RETREAT';
+      this.t = 0;
+      this.pounceCd = 2;
+      this.patrolTimer = 0;
+    }
+  }
+
+  private tickRetreat(dt: number) {
+    const p = this.bored;
+    if (!p || !p.alive) {
+      this.bored = null;
+      this.toPatrol();
+      return;
+    }
+    const bp = p.ball.position;
+    const dx = this.pos.x - bp.x;
+    const dz = this.pos.z - bp.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist >= CONFIG.cat.boredDistance) {
+      // 已经拉开距离就结束撤离，但仍保持对该玩家的厌烦倒计时
+      this.toPatrol();
+      return;
+    }
+    const ux = dx / dist;
+    const uz = dz / dist;
+    if (this.pos.y > 0.3) {
+      this.moveToward(this.pos.x + ux * 1.2, this.pos.z + uz * 1.2, CONFIG.cat.retreatSpeed, dt, 0);
+    } else {
+      this.navigate(
+        this.pos.x + ux * 1.2,
+        this.pos.z + uz * 1.2,
+        CONFIG.cat.retreatSpeed,
+        dt,
+        0,
+      );
+    }
+    if (this.t >= CONFIG.cat.boredDuration) {
+      // 撤离超时也先巡逻，但在真正拉开距离前仍忽略这个目标。
+      this.target = null;
+      this.state = 'PATROL';
+      this.t = 0;
+      this.patrolTimer = 0;
+    }
+  }
+
+  private refreshBored() {
+    if (!this.bored) return;
+    if (!this.bored.alive || this.boredT <= 0) {
+      this.bored = null;
+      this.boredT = 0;
+    }
+  }
+
+  private catch(p: Player) {
+    this.state = 'PLAY';
+    this.t = 0;
+    this.playTarget = p;
+    this.playWasExposed = p.exposed;
+    p.held = true;
+    p.casting = null;
+    // 被猫攻击有几率露出线头
+    if (Math.random() < CONFIG.cat.exposeChance) p.setExposed(true);
+    p.ball.beginHold();
+    sfx.caught();
+    this.onCatch?.(p);
+  }
+
+  private toPatrol() {
+    this.state = 'PATROL';
+    this.target = null;
+    this.playTarget = null;
+    this.t = 0;
+    this.lostT = 0;
+    this.patrolTimer = 0;
+    this.unreachableT = 0;
+    this.stuckT = 0;
+    this.stuckCount = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+  }
+
+  // ---------------- 感知 ----------------
+
+  private findVisible(players: Player[]): Player | null {
+    let best: Player | null = null;
+    let bestD = Infinity;
+    for (const p of players) {
+      if (!p.alive || p.held || p === this.bored) continue;
+      if (!this.canSee(p)) continue;
+      const bp = p.ball.position;
+      const d = Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z);
+      if (d < bestD) {
+        bestD = d;
+        best = p;
+      }
+    }
+    return best;
+  }
+
+  private canSee(p: Player): boolean {
+    const bp = p.ball.position;
+    // 目标高于猫能触及的范围时不可见（爬上特别高的家具）
+    if (bp.y - p.ball.radius - this.pos.y > CONFIG.cat.eyeHeight) return false;
+
+    const dx = bp.x - this.pos.x;
+    const dz = bp.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist > CONFIG.cat.sight || dist < 1e-3) return false;
+
+    const fwdDot = (dx / dist) * Math.sin(this.yaw) + (dz / dist) * Math.cos(this.yaw);
+    if (fwdDot < Math.cos((CONFIG.cat.fov * Math.PI) / 360)) return false;
+
+    const origin = { x: this.pos.x, y: this.pos.y + 0.55, z: this.pos.z };
+    let ax = bp.x - origin.x;
+    let ay = bp.y - origin.y;
+    let az = bp.z - origin.z;
+    const len = Math.hypot(ax, ay, az) || 1;
+    ax /= len;
+    ay /= len;
+    az /= len;
+
+    const hit = this.physics.castRay(
+      new RAPIER.Ray(origin, { x: ax, y: ay, z: az }),
+      Math.max(len - 0.2, 0.1),
+      true,
+      undefined,
+      undefined,
+      undefined,
+      this.body,
+    );
+    return !hit || hit.collider.handle === p.ball.colliderHandle;
+  }
+
+  // ---------------- 移动 ----------------
+
+  /** 沿 A* 路径走向世界坐标 (tx,tz)，避免直线撞家具 */
+  private navigate(tx: number, tz: number, speed: number, dt: number, stopDist: number) {
+    const dist = Math.hypot(tx - this.pos.x, tz - this.pos.z);
+    if (dist <= stopDist) {
+      this.path.length = 0;
+      return;
+    }
+
+    this.repathT -= dt;
+    if (this.path.length === 0 || this.repathT <= 0) {
+      this.repathT = CONFIG.cat.repathInterval;
+      const path = this.nav.findPath(this.pos.x, this.pos.z, tx, tz);
+      this.path = path ?? [];
+      this.pathIndex = 0;
+    }
+
+    while (this.pathIndex < this.path.length) {
+      const wp = this.path[this.pathIndex];
+      if (Math.hypot(wp.x - this.pos.x, wp.z - this.pos.z) < 0.3) {
+        this.pathIndex++;
+        continue;
+      }
+      break;
+    }
+
+    let wx = tx;
+    let wz = tz;
+    if (this.pathIndex < this.path.length) {
+      wx = this.path[this.pathIndex].x;
+      wz = this.path[this.pathIndex].z;
+    }
+
+    let ux = wx - this.pos.x;
+    let uz = wz - this.pos.z;
+    const len = Math.hypot(ux, uz);
+    if (len < 1e-4) return;
+    ux /= len;
+    uz /= len;
+
+    const beforeX = this.pos.x;
+    const beforeZ = this.pos.z;
+    this.moveSafely(ux, uz, Math.min(speed * dt, len));
+    this.faceDir(ux, uz, dt, 12);
+    this.trackStuck(dt, speed, beforeX, beforeZ);
+  }
+
+  /** 平台上或短距离时直接直线移动 */
+  private moveToward(tx: number, tz: number, speed: number, dt: number, stopDist: number) {
+    const dx = tx - this.pos.x;
+    const dz = tz - this.pos.z;
+    const len = Math.hypot(dx, dz);
+    if (len <= stopDist) return;
+    const ux = dx / len;
+    const uz = dz / len;
+    const beforeX = this.pos.x;
+    const beforeZ = this.pos.z;
+    this.moveSafely(ux, uz, Math.min(speed * dt, len));
+    this.faceDir(ux, uz, dt, 12);
+    this.trackStuck(dt, speed, beforeX, beforeZ);
+  }
+
+  /** 原地打转/顶墙时丢弃当前路径，连续多次则换巡逻点或放弃追击 */
+  private trackStuck(dt: number, speed: number, beforeX: number, beforeZ: number) {
+    const moved = Math.hypot(this.pos.x - beforeX, this.pos.z - beforeZ);
+    if (moved < speed * dt * 0.3) {
+      this.stuckT += dt;
+      if (this.stuckT >= CONFIG.cat.stuckLimit) {
+        this.stuckT = 0;
+        this.stuckCount++;
+        this.path.length = 0;
+        this.repathT = 0;
+        if (this.stuckCount >= 3) {
+          this.stuckCount = 0;
+          if (this.state === 'PATROL') this.pickGoal();
+          else this.toPatrol();
+        }
+      }
+    } else {
+      this.stuckT = 0;
+      if (moved > speed * dt * 0.6) this.stuckCount = 0;
+    }
+  }
+
+  /** 按猫的真实横向体积检测静态场景，防止穿墙或挤进窄缝 */
+  private moveSafely(ux: number, uz: number, distance: number) {
+    const nx = clamp(this.pos.x + ux * distance, 0.4, W - 0.4);
+    const nz = clamp(this.pos.z + uz * distance, 0.4, D - 0.4);
+    if (this.canOccupy(nx, nz)) {
+      this.pos.x = nx;
+      this.pos.z = nz;
+      return;
+    }
+    if (this.canOccupy(nx, this.pos.z)) {
+      this.pos.x = nx;
+      return;
+    }
+    if (this.canOccupy(this.pos.x, nz)) this.pos.z = nz;
+  }
+
+  /** 如果当前已和家具重叠（例如从桌面边缘落下贴住桌腿），就近挪到可站立点 */
+  private rescueFromOverlap(): boolean {
+    if (this.canOccupy(this.pos.x, this.pos.z)) return false;
+    const step = 0.12;
+    for (let r = step; r <= 1.5; r += step) {
+      const n = Math.max(8, Math.ceil((r * Math.PI * 2) / step));
+      for (let i = 0; i < n; i++) {
+        const a = (i / n) * Math.PI * 2;
+        const x = clamp(this.pos.x + Math.cos(a) * r, 0.4, W - 0.4);
+        const z = clamp(this.pos.z + Math.sin(a) * r, 0.4, D - 0.4);
+        // 不要挪到头顶有平台的位置，否则会被瞬间抬上家具
+        if (this.room.groundHeightAt(x, z) > this.pos.y + 0.2) continue;
+        if (!this.canOccupy(x, z)) continue;
+        this.pos.x = x;
+        this.pos.z = z;
+        this.path.length = 0;
+        this.repathT = 0;
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private canOccupy(x: number, z: number): boolean {
+    let blocked = false;
+    this.physics.intersectionsWithShape(
+      // 站在平台上时抬高探测球，避免被同一件家具的靠背/边缘误判为障碍
+      { x, y: this.pos.y + (this.pos.y > 0.3 ? 0.5 : 0.36), z },
+      { x: 0, y: 0, z: 0, w: 1 },
+      new RAPIER.Ball(CONFIG.cat.agentRadius),
+      (collider) => {
+        if (collider.parent()?.isFixed()) {
+          blocked = true;
+          return false;
+        }
+        return true;
+      },
+      undefined,
+      undefined,
+      undefined,
+      this.body,
+    );
+    return !blocked;
+  }
+
+  private faceDir(ux: number, uz: number, dt: number, rate: number) {
+    const targetYaw = Math.atan2(ux, uz);
+    this.yaw = lerpAngle(this.yaw, targetYaw, 1 - Math.exp(-dt * rate));
+  }
+
+  private pickGoal() {
+    for (let i = 0; i < 24; i++) {
+      const p = this.nav.randomWalkable();
+      if (!p) break;
+      if (Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < 1.5) continue;
+      this.goal.set(p.x, 0, p.z);
+      this.patrolTimer = CONFIG.cat.patrolMin + Math.random() * (CONFIG.cat.patrolMax - CONFIG.cat.patrolMin);
+      this.path.length = 0;
+      this.repathT = 0;
+      return;
+    }
+    this.patrolTimer = 1.5;
+  }
+}

@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>你划我猜 3D · 双人组队</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='.9em' font-size='90'%3E%F0%9F%8E%A8%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/style.css" />
+  <script type="importmap">
+    { "imports": { "three": "/vendor/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="app">
+    <!-- ===================== 大厅 ===================== -->
+    <main id="lobby" class="screen">
+      <div class="lobby-bg"></div>
+      <header class="brand">
+        <div class="logo">你划我猜 <span>3D</span></div>
+        <p class="tagline">两人组队 · 第一人称 · 禁止说话，只能画</p>
+      </header>
+
+      <div id="lobbyForms">
+        <div class="lobby-grid" id="lobbyMenu">
+          <button type="button" class="mode-card" id="menuCreateBtn">
+            <span class="mode-icon">＋</span>
+            <strong>创建房间</strong>
+            <small>设置通关题数和绘画规则，邀请好友加入</small>
+          </button>
+          <button type="button" class="mode-card" id="menuJoinBtn">
+            <span class="mode-icon">→</span>
+            <strong>加入房间</strong>
+            <small>输入好友分享的房间号，立即加入对局</small>
+          </button>
+        </div>
+
+        <div class="lobby-grid single" id="createPanelWrap" hidden>
+        <section class="panel create-panel">
+          <h2>创建房间</h2>
+          <label class="field">你的昵称
+            <input id="createName" maxlength="12" placeholder="输入昵称" />
+          </label>
+          <label class="field">通关题数
+            <select id="targetScore">
+              <option value="3">3 题</option>
+              <option value="5">5 题</option>
+              <option value="7" selected>7 题</option>
+              <option value="10">10 题</option>
+              <option value="12">12 题</option>
+              <option value="15">15 题</option>
+            </select>
+          </label>
+          <label class="switch-row">
+            <input type="checkbox" id="allowDraw" checked />
+            <span class="switch-text">允许自由绘画<small>关闭后只能使用表情贴纸，防止在画板上写字作弊</small></span>
+          </label>
+          <button id="createBtn" class="primary big">创建房间</button>
+        </section>
+        </div>
+
+        <div class="lobby-grid single" id="joinPanelWrap" hidden>
+        <section class="panel join-panel">
+          <h2>加入房间</h2>
+          <label class="field">你的昵称
+            <input id="joinName" maxlength="12" placeholder="输入昵称" />
+          </label>
+          <label class="field">房间号
+            <input id="joinCode" maxlength="6" placeholder="例如 ABC12" style="text-transform: uppercase" />
+          </label>
+          <button id="joinBtn" class="primary big">加入房间</button>
+          <div class="rules-mini">
+            <p>房间最多 16 人，人数为偶数且至少 2 人才能开始。</p>
+            <p>同队两人一人比划、一人猜题；答对题目先达到目标题数的队伍获胜。</p>
+          </div>
+        </section>
+        </div>
+
+        <div class="lobby-back-row">
+          <button type="button" id="backToMenuBtn" class="ghost small" hidden>返回选择</button>
+        </div>
+      </div>
+
+      <section id="lobbyRoom" class="panel room-panel" hidden>
+        <div class="room-head">
+          <div class="room-code-box">房间号 <strong id="lobbyCode"></strong></div>
+          <div class="room-head-right">
+            <button id="copyCodeBtn" class="ghost small">复制房间号</button>
+            <button id="leaveLobbyBtn" class="ghost small danger">离开</button>
+          </div>
+        </div>
+
+        <div class="room-qr">
+          <img id="roomQr" alt="手机扫码加入房间" />
+          <div class="room-qr-text">
+            <span>手机扫码加入房间（需同一 Wi-Fi）</span>
+            <small id="roomQrUrl"></small>
+          </div>
+        </div>
+
+        <div class="room-settings">
+          <label class="inline-field">目标题数
+            <select id="roomTargetScore">
+              <option value="3">3</option>
+              <option value="5">5</option>
+              <option value="7">7</option>
+              <option value="10">10</option>
+              <option value="12">12</option>
+              <option value="15">15</option>
+            </select>
+          </label>
+          <label class="switch-row compact">
+            <input type="checkbox" id="roomAllowDraw" />
+            <span class="switch-text">允许自由绘画<small>仅房主可修改</small></span>
+          </label>
+          <span class="host-tag" id="hostTag">你是房主</span>
+        </div>
+
+        <div class="player-grid" id="lobbyPlayers"></div>
+
+        <div class="room-actions">
+          <span id="lobbyHint" class="hint"></span>
+          <button id="startBtn" class="primary">开始游戏</button>
+        </div>
+      </section>
+
+      <p class="footer-note">提示：比划人看得到题目，猜题人只看得到画板与字数。</p>
+    </main>
+
+    <!-- ===================== 游戏 ===================== -->
+    <div id="game" class="screen" hidden>
+      <div id="sceneContainer"></div>
+
+      <header id="hudTop">
+        <div class="hud-side left">
+          <span class="room-code">房间 <b id="gameRoomCode"></b></span>
+          <span id="roleChip" class="chip">比划人</span>
+          <button id="exitBtn" class="ghost tiny">离开</button>
+        </div>
+
+        <div class="question-card" id="questionCard">
+          <div class="qcat" id="qCategory">成语</div>
+          <div class="qtext" id="qText">准备中…</div>
+          <div class="qhint" id="qHint"></div>
+        </div>
+
+        <div class="hud-side right">
+          <div class="score-pill" id="scorePill">0 / 7</div>
+          <button id="skipBtn" class="ghost small">跳过</button>
+          <button id="swapBtn" class="ghost small">交换身份</button>
+        </div>
+      </header>
+
+      <div id="boardPanel" hidden>
+        <div class="board-head">
+          <span>画板 · 你的队友正在看着它</span>
+          <div class="board-head-actions">
+            <button id="collapseBoardBtn" class="primary tiny">收起画板</button>
+            <button id="clearBoardBtn" class="ghost tiny">清空</button>
+          </div>
+        </div>
+        <div class="board-body">
+          <canvas id="drawCanvas" width="900" height="675"></canvas>
+          <div class="board-tools">
+            <div id="brushTools" class="tool-section">
+              <div class="tool-row">
+                <button class="tool active" data-tool="brush" title="画笔">✏️</button>
+                <button class="tool" data-tool="eraser" title="橡皮">🧽</button>
+                <input type="color" id="brushColor" value="#1f2937" title="颜色" />
+              </div>
+              <input type="range" id="brushSize" min="2" max="36" value="8" title="粗细" />
+              <div class="palette-colors" id="colorPalette"></div>
+            </div>
+            <div class="tool-section">
+              <div class="tool-label">表情贴纸</div>
+              <div class="emoji-palette" id="emojiPalette"></div>
+            </div>
+          </div>
+        </div>
+        <div class="board-tip" id="boardTip">按住鼠标/手指在画板上绘制；选择表情后点击画板放置</div>
+      </div>
+
+      <div id="collapsedBoardBar" hidden>
+        <div class="collapsed-top">
+          <span class="collapsed-hint">画板已收起 · 点表情反馈队友的答案</span>
+          <button id="expandBoardBtn" class="primary small">展开画板</button>
+        </div>
+        <div class="feedback-palette" id="feedbackEmojiPalette"></div>
+      </div>
+
+      <div id="answerBar" hidden>
+        <div class="answer-inner">
+          <input id="answerInput" maxlength="24" placeholder="根据画板猜猜答案，输入后回车提交" autocomplete="off" />
+          <button id="answerBtn" class="primary">提交答案</button>
+        </div>
+        <div class="answer-hint" id="answerHint">答案共 4 个字</div>
+      </div>
+
+      <div id="requestBanner" class="request-banner" hidden></div>
+
+      <footer id="bottomBar"></footer>
+
+      <div id="toastRoot" class="toast-root"></div>
+
+      <div id="modalRoot" class="modal-root" hidden>
+        <div class="modal">
+          <div class="modal-title" id="modalTitle">请求</div>
+          <div class="modal-text" id="modalText"></div>
+          <div class="modal-actions">
+            <button id="modalReject" class="ghost">拒绝</button>
+            <button id="modalAccept" class="primary">同意</button>
+          </div>
+        </div>
+      </div>
+
+      <div id="endOverlay" class="end-overlay" hidden>
+        <div class="end-card">
+          <div class="end-kicker">游戏结束</div>
+          <h2 id="winnerTitle">第 1 队获胜</h2>
+          <div id="endTeams" class="end-teams"></div>
+          <div class="end-actions">
+            <button id="backLobbyBtn" class="primary" hidden>返回大厅</button>
+            <button id="leaveGameBtn" class="ghost">离开房间</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="theme-color" content="#1a1a20" />
+    <title>躲猫猫 · 毛线球</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="loading">正在加载物理引擎…</div>
+
+    <div id="hud">
+      <div id="stats">
+        <div class="row"><span class="k">直径</span><span class="v" id="d-diameter">0.30 m</span></div>
+        <div class="row"><span class="k">毛线</span><span class="v" id="d-yarn">6.0 m</span></div>
+        <div class="row"><span class="k">条数</span><span class="v" id="d-strands">1 根</span></div>
+        <div class="row"><span class="k">速度</span><span class="v" id="d-speed">0.00 m/s</span></div>
+        <div class="row"><span class="k">FPS</span><span class="v" id="d-fps">--</span></div>
+      </div>
+
+      <div id="timer">05:00</div>
+      <div id="exposed" class="hidden">线头露出</div>
+
+      <div id="toasts"></div>
+
+      <div id="joy-base"><div id="joy-knob"></div></div>
+
+      <div id="skills">
+        <div class="skill" data-skill="tighten"><b>缩紧</b><small></small></div>
+        <div class="skill" data-skill="wind"><b>缠绕</b><small></small></div>
+        <div class="skill" data-skill="cut"><b>断开</b><small></small></div>
+      </div>
+
+      <div id="hint">左半屏移动 · 右半屏视角 · 点击技能开始读条（松开也会完成）</div>
+
+      <div id="endcard" class="hidden">
+        <h2 id="end-title"></h2>
+        <ol id="end-list"></ol>
+        <div id="end-tip">刷新页面再来一局</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
