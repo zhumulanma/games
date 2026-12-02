@@ -49,116 +49,254 @@ function makeNameLabel(text, color = '#f2c879') {
 
 function createAvatar(shirtColor) {
   const group = new THREE.Group();
-  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf0c8a4, roughness: 0.75, metalness: 0.02 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.62, metalness: 0.05 });
-  const darkMat = new THREE.MeshStandardMaterial({ color: 0x26313d, roughness: 0.8 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: 0x241a14, roughness: 0.9 });
 
-  const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.30, 0.62, 8, 20), shirtMat);
-  body.position.y = 1.02;
-  body.castShadow = true;
-  group.add(body);
+  const skinMat = new THREE.MeshStandardMaterial({ color: 0xf7cba6, roughness: 0.68, metalness: 0.01 });
+  const skinShadeMat = new THREE.MeshStandardMaterial({ color: 0xe5aa84, roughness: 0.72 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.7, metalness: 0.03 });
+  const trimMat = new THREE.MeshStandardMaterial({ color: 0xf7f2e7, roughness: 0.66 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: 0x33405a, roughness: 0.82 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: 0x4a2f22, roughness: 0.58, metalness: 0.04 });
+  const soleMat = new THREE.MeshStandardMaterial({ color: 0xece4d6, roughness: 0.8 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: 0x2b1d15, roughness: 0.48, metalness: 0.08 });
+  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xfdfcf7, roughness: 0.28 });
+  const irisMat = new THREE.MeshStandardMaterial({ color: 0x4d7f9e, roughness: 0.26 });
+  const pupilMat = new THREE.MeshStandardMaterial({ color: 0x181f27, roughness: 0.22 });
+  const shineMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+  const mouthMat = new THREE.MeshStandardMaterial({ color: 0x9c4a42, roughness: 0.55 });
+  const blushMat = new THREE.MeshBasicMaterial({
+    color: 0xf58f7d,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false
+  });
+  const outlineMat = new THREE.MeshBasicMaterial({ color: 0x33210f, side: THREE.BackSide });
 
-  const collar = new THREE.Mesh(
-    new THREE.TorusGeometry(0.2, 0.03, 10, 30),
-    new THREE.MeshStandardMaterial({ color: 0xf4f1e9, roughness: 0.7 })
-  );
+  // 反向外壳描边，让卡通轮廓更清晰
+  function withOutline(mesh, scale = 1.05) {
+    const hull = new THREE.Mesh(mesh.geometry, outlineMat);
+    hull.scale.setScalar(scale);
+    mesh.add(hull);
+    return mesh;
+  }
+
+  // ---------- 躯干 ----------
+  const torso = withOutline(new THREE.Mesh(new THREE.CapsuleGeometry(0.215, 0.31, 12, 28), shirtMat), 1.035);
+  torso.position.y = 0.965;
+  torso.scale.set(1.03, 1, 0.86);
+  torso.castShadow = true;
+  group.add(torso);
+
+  const hips = new THREE.Mesh(new THREE.CapsuleGeometry(0.168, 0.08, 8, 22), pantsMat);
+  hips.position.y = 0.6;
+  hips.scale.set(1.05, 1, 0.9);
+  hips.castShadow = true;
+  group.add(hips);
+
+  const placket = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.26, 0.012), trimMat);
+  placket.position.set(0, 1.0, 0.183);
+  group.add(placket);
+
+  [1.09, 1.0, 0.91].forEach((y) => {
+    const button = new THREE.Mesh(new THREE.SphereGeometry(0.011, 10, 8), trimMat);
+    button.position.set(0, y, 0.19);
+    group.add(button);
+  });
+
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.088, 0.14, 18), skinMat);
+  neck.position.y = 1.28;
+  neck.castShadow = true;
+  group.add(neck);
+
+  const collar = new THREE.Mesh(new THREE.TorusGeometry(0.105, 0.024, 10, 28), trimMat);
   collar.rotation.x = Math.PI / 2;
-  collar.position.y = 1.56;
+  collar.position.y = 1.238;
   group.add(collar);
 
-  const belt = new THREE.Mesh(new THREE.CylinderGeometry(0.305, 0.305, 0.05, 24), darkMat);
-  belt.position.y = 0.73;
-  group.add(belt);
-
-  const head = new THREE.Mesh(new THREE.SphereGeometry(0.245, 28, 22), skinMat);
-  head.position.y = 1.72;
-  head.castShadow = true;
-  group.add(head);
-
-  // 头发：顶部发盖 + 后脑发片，露出正脸
-  const topHair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.258, 28, 18, 0, Math.PI * 2, 0, Math.PI * 0.4),
-    hairMat
-  );
-  topHair.position.y = 1.72;
-  group.add(topHair);
-
-  const backHair = new THREE.Mesh(
-    new THREE.SphereGeometry(0.258, 28, 18, Math.PI, Math.PI, 0, Math.PI * 0.82),
-    hairMat
-  );
-  backHair.position.y = 1.72;
-  group.add(backHair);
-
-  // 两侧鬓角，让发型更完整
+  // ---------- 手臂 ----------
   [-1, 1].forEach((side) => {
-    const sideHair = new THREE.Mesh(new THREE.SphereGeometry(0.16, 16, 12), hairMat);
-    sideHair.position.set(side * 0.205, 1.73, -0.03);
-    sideHair.scale.set(0.55, 1.15, 0.95);
-    group.add(sideHair);
-  });
+    const shoulder = new THREE.Mesh(new THREE.SphereGeometry(0.09, 18, 14), shirtMat);
+    shoulder.position.set(side * 0.212, 1.152, 0);
+    shoulder.scale.set(1, 0.95, 0.9);
+    shoulder.castShadow = true;
+    group.add(shoulder);
 
-  const eyeWhiteMat = new THREE.MeshStandardMaterial({ color: 0xf7f7f2, roughness: 0.35 });
-  const pupilMat = new THREE.MeshStandardMaterial({ color: 0x1b232c, roughness: 0.3 });
+    const arm = new THREE.Group();
+    arm.position.set(side * 0.262, 1.15, 0);
+    arm.rotation.z = side * 0.2;
+    arm.rotation.x = 0.04;
 
-  [-1, 1].forEach((side) => {
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.05, 12, 10), skinMat);
-    ear.position.set(side * 0.238, 1.715, 0.005);
-    ear.scale.set(0.55, 1, 0.8);
-    group.add(ear);
+    const sleeve = withOutline(new THREE.Mesh(new THREE.CapsuleGeometry(0.078, 0.07, 6, 16), shirtMat), 1.06);
+    sleeve.position.y = -0.075;
+    sleeve.castShadow = true;
+    arm.add(sleeve);
 
-    const white = new THREE.Mesh(new THREE.SphereGeometry(0.05, 14, 12), eyeWhiteMat);
-    white.position.set(side * 0.088, 1.748, 0.233);
-    white.scale.set(1, 1, 0.55);
-    group.add(white);
+    const cuffRing = new THREE.Mesh(new THREE.TorusGeometry(0.078, 0.016, 8, 20), trimMat);
+    cuffRing.rotation.x = Math.PI / 2;
+    cuffRing.position.y = -0.145;
+    arm.add(cuffRing);
 
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.026, 12, 10), pupilMat);
-    pupil.position.set(side * 0.088, 1.746, 0.262);
-    pupil.scale.set(1, 1.05, 0.6);
-    group.add(pupil);
+    const forearm = new THREE.Mesh(new THREE.CapsuleGeometry(0.056, 0.12, 6, 14), skinMat);
+    forearm.position.y = -0.235;
+    forearm.castShadow = true;
+    arm.add(forearm);
 
-    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.072, 0.013, 0.014), hairMat);
-    brow.position.set(side * 0.088, 1.804, 0.236);
-    brow.rotation.z = side * 0.12;
-    group.add(brow);
-  });
+    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.072, 18, 14), skinMat);
+    hand.position.set(0, -0.33, 0.008);
+    hand.scale.set(1, 1.05, 0.8);
+    hand.castShadow = true;
+    arm.add(hand);
 
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.028, 12, 10), skinMat);
-  nose.position.set(0, 1.704, 0.238);
-  nose.scale.set(1, 0.85, 0.75);
-  group.add(nose);
+    const thumb = new THREE.Mesh(new THREE.CapsuleGeometry(0.021, 0.032, 4, 10), skinMat);
+    thumb.position.set(-side * 0.052, -0.315, 0.025);
+    thumb.rotation.z = side * 0.75;
+    arm.add(thumb);
 
-  const mouth = new THREE.Mesh(
-    new THREE.TorusGeometry(0.042, 0.008, 8, 18, Math.PI),
-    new THREE.MeshStandardMaterial({ color: 0x7a3a32, roughness: 0.6 })
-  );
-  mouth.position.set(0, 1.672, 0.24);
-  mouth.rotation.z = Math.PI;
-  group.add(mouth);
-
-  const armGeo = new THREE.CapsuleGeometry(0.085, 0.44, 6, 12);
-  [-1, 1].forEach((side) => {
-    const arm = new THREE.Mesh(armGeo, shirtMat);
-    arm.position.set(side * 0.40, 1.16, 0);
-    arm.rotation.z = side * 0.16;
-    arm.castShadow = true;
     group.add(arm);
-    const hand = new THREE.Mesh(new THREE.SphereGeometry(0.095, 12, 10), skinMat);
-    hand.position.set(side * 0.47, 0.86, 0.02);
-    group.add(hand);
   });
 
-  const legGeo = new THREE.CapsuleGeometry(0.105, 0.42, 6, 12);
+  // ---------- 腿与鞋 ----------
+  const legGeo = new THREE.CapsuleGeometry(0.09, 0.24, 8, 20);
   [-1, 1].forEach((side) => {
-    const leg = new THREE.Mesh(legGeo, darkMat);
-    leg.position.set(side * 0.15, 0.36, 0);
+    const leg = withOutline(new THREE.Mesh(legGeo, pantsMat), 1.05);
+    leg.position.set(side * 0.102, 0.365, 0);
     leg.castShadow = true;
     group.add(leg);
-    const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.12, 0.36), darkMat);
-    shoe.position.set(side * 0.15, 0.08, 0.05);
+
+    const cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.094, 0.094, 0.032, 18), pantsMat);
+    cuff.position.set(side * 0.102, 0.195, 0);
+    group.add(cuff);
+
+    const sock = new THREE.Mesh(new THREE.CylinderGeometry(0.073, 0.078, 0.08, 16), trimMat);
+    sock.position.set(side * 0.102, 0.152, 0);
+    group.add(sock);
+
+    const shoe = new THREE.Mesh(new THREE.CapsuleGeometry(0.068, 0.13, 8, 18), shoeMat);
+    shoe.rotation.x = Math.PI / 2;
+    shoe.scale.set(1.12, 0.9, 0.9);
+    shoe.position.set(side * 0.102, 0.088, 0.045);
+    shoe.castShadow = true;
     group.add(shoe);
+
+    const sole = new THREE.Mesh(new THREE.BoxGeometry(0.185, 0.05, 0.29), soleMat);
+    sole.position.set(side * 0.102, 0.03, 0.05);
+    group.add(sole);
   });
+
+  // ---------- 头部 ----------
+  const headGroup = new THREE.Group();
+  headGroup.position.y = 1.61;
+  group.add(headGroup);
+
+  const head = withOutline(new THREE.Mesh(new THREE.SphereGeometry(0.3, 44, 32), skinMat), 1.03);
+  head.scale.set(1, 0.97, 0.95);
+  head.castShadow = true;
+  headGroup.add(head);
+
+  // 耳朵
+  [-1, 1].forEach((side) => {
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.058, 16, 12), skinMat);
+    ear.position.set(side * 0.288, -0.005, 0.005);
+    ear.scale.set(0.55, 1, 0.85);
+    headGroup.add(ear);
+
+    const earInner = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), skinShadeMat);
+    earInner.position.set(side * 0.303, -0.005, 0.012);
+    earInner.scale.set(0.4, 0.95, 0.7);
+    headGroup.add(earInner);
+  });
+
+  // 眼睛：眼白 + 虹膜 + 瞳孔 + 高光
+  const eyes = [];
+  [-1, 1].forEach((side) => {
+    const eye = new THREE.Group();
+    eye.position.set(side * 0.105, 0.03, 0.238);
+
+    const white = new THREE.Mesh(new THREE.SphereGeometry(0.068, 20, 16), eyeWhiteMat);
+    white.scale.set(0.95, 1.12, 0.6);
+    eye.add(white);
+
+    const iris = new THREE.Mesh(new THREE.SphereGeometry(0.042, 18, 14), irisMat);
+    iris.position.set(0, -0.004, 0.02);
+    iris.scale.set(1, 1.05, 0.55);
+    eye.add(iris);
+
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.022, 14, 12), pupilMat);
+    pupil.position.set(0, -0.004, 0.034);
+    pupil.scale.set(1, 1.05, 0.5);
+    eye.add(pupil);
+
+    const shine = new THREE.Mesh(new THREE.SphereGeometry(0.012, 10, 8), shineMat);
+    shine.position.set(side * -0.014, 0.016, 0.041);
+    eye.add(shine);
+
+    headGroup.add(eye);
+    eyes.push(eye);
+
+    const brow = new THREE.Mesh(new THREE.BoxGeometry(0.078, 0.017, 0.02), hairMat);
+    brow.position.set(side * 0.105, 0.112, 0.245);
+    brow.rotation.z = side * 0.1;
+    brow.rotation.y = side * 0.3;
+    headGroup.add(brow);
+
+    const blush = new THREE.Mesh(new THREE.CircleGeometry(0.05, 20), blushMat);
+    blush.position.set(side * 0.175, -0.048, 0.207);
+    blush.rotation.y = side * 0.5;
+    headGroup.add(blush);
+  });
+
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.026, 14, 12), skinShadeMat);
+  nose.position.set(0, -0.018, 0.28);
+  nose.scale.set(1, 0.8, 0.55);
+  headGroup.add(nose);
+
+  const mouth = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.011, 8, 22, Math.PI * 0.85), mouthMat);
+  mouth.position.set(0, -0.072, 0.262);
+  mouth.rotation.z = Math.PI * 1.075;
+  headGroup.add(mouth);
+
+  // 头发：发盖 + 后脑 + 刘海 + 鬓角 + 呆毛
+  const cap = new THREE.Mesh(
+    new THREE.SphereGeometry(0.318, 40, 26, 0, Math.PI * 2, 0, Math.PI * 0.42),
+    hairMat
+  );
+  cap.scale.set(1, 0.99, 0.97);
+  cap.position.y = 0.012;
+  cap.castShadow = true;
+  headGroup.add(cap);
+
+  const backHair = new THREE.Mesh(
+    new THREE.SphereGeometry(0.318, 36, 24, Math.PI, Math.PI, 0, Math.PI * 0.78),
+    hairMat
+  );
+  backHair.scale.set(1, 1, 0.98);
+  headGroup.add(backHair);
+
+  [
+    { x: 0, y: 0.175, z: 0.213, rz: 0, w: 1.0 },
+    { x: -0.115, y: 0.168, z: 0.193, rz: 0.26, w: 0.9 },
+    { x: 0.115, y: 0.168, z: 0.193, rz: -0.26, w: 0.9 },
+    { x: -0.205, y: 0.142, z: 0.148, rz: 0.48, w: 0.78 },
+    { x: 0.205, y: 0.142, z: 0.148, rz: -0.48, w: 0.78 }
+  ].forEach((b) => {
+    const lobe = new THREE.Mesh(new THREE.SphereGeometry(0.088, 18, 14), hairMat);
+    lobe.position.set(b.x, b.y, b.z);
+    lobe.scale.set(b.w * 1.1, b.w * 1.35, 0.62);
+    lobe.rotation.z = b.rz;
+    headGroup.add(lobe);
+  });
+
+  [-1, 1].forEach((side) => {
+    const strand = new THREE.Mesh(new THREE.CapsuleGeometry(0.045, 0.13, 6, 14), hairMat);
+    strand.position.set(side * 0.252, -0.015, 0.028);
+    strand.rotation.z = side * -0.12;
+    strand.scale.set(1, 1, 0.75);
+    headGroup.add(strand);
+  });
+
+  const ahoge = new THREE.Mesh(new THREE.ConeGeometry(0.022, 0.13, 10), hairMat);
+  ahoge.position.set(0.045, 0.335, 0.03);
+  ahoge.rotation.set(0.25, 0, -0.45);
+  headGroup.add(ahoge);
 
   const halo = new THREE.Mesh(
     new THREE.RingGeometry(0.5, 0.56, 48),
@@ -169,10 +307,35 @@ function createAvatar(shirtColor) {
   group.add(halo);
 
   const label = makeNameLabel('队友');
-  label.position.y = 2.16;
+  label.position.y = 2.2;
   group.add(label);
 
-  group.userData = { label, halo };
+  // 呼吸 · 头部微摆 · 眨眼
+  let blinkTimer = 1.8 + Math.random() * 1.5;
+  let blinkTime = 0;
+
+  function update(t, dt) {
+    torso.scale.y = 1 + Math.sin(t * 1.9) * 0.014;
+    headGroup.rotation.y = Math.sin(t * 0.7) * 0.08;
+    headGroup.rotation.z = Math.sin(t * 0.5 + 0.6) * 0.02;
+
+    blinkTimer -= dt;
+    if (blinkTimer <= 0) {
+      blinkTime = 0.12;
+      blinkTimer = 2.4 + Math.random() * 2.8;
+    }
+    let eyeScale = 1;
+    if (blinkTime > 0) {
+      blinkTime -= dt;
+      const p = 1 - Math.max(0, blinkTime) / 0.12;
+      eyeScale = 1 - Math.sin(p * Math.PI) * 0.88;
+    }
+    eyes.forEach((eye) => {
+      eye.scale.y = eyeScale;
+    });
+  }
+
+  group.userData = { label, halo, update };
   return group;
 }
 
@@ -507,7 +670,7 @@ export function createGameScene(container) {
     new THREE.SpriteMaterial({ map: bubbleTexture, transparent: true, depthTest: false, depthWrite: false })
   );
   bubbleSprite.scale.set(1.9, 0.634, 1);
-  bubbleSprite.position.y = 2.78;
+  bubbleSprite.position.y = 2.72;
   bubbleSprite.visible = false;
   bubbleSprite.renderOrder = 20;
   mateAvatar.add(bubbleSprite);
@@ -655,10 +818,15 @@ export function createGameScene(container) {
   let rafId = 0;
   let disposed = false;
 
+  let prevT = 0;
+
   function animate() {
     if (disposed) return;
     const t = clock.getElapsedTime();
+    const dt = Math.min(0.05, Math.max(0, t - prevT));
+    prevT = t;
     mateAvatar.position.y = Math.sin(t * 1.6) * 0.012;
+    mateAvatar.userData.update?.(t, dt);
     mateAvatar.userData.halo.material.opacity = 0.28 + Math.sin(t * 2.2) * 0.1;
     drawLight.intensity = 17 + Math.sin(t * 2.8) * 1.2;
     renderer.render(scene, camera);
