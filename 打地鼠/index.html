@@ -1,0 +1,134 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#050b0e" />
+    <link rel="icon" href="data:," />
+    <title>鼠王地牢 · Rat King Dungeon</title>
+  </head>
+  <body>
+    <div id="app"></div>
+
+    <div id="underwater-tint"></div>
+    <div id="vignette"></div>
+
+    <div id="hud" class="hidden">
+      <div class="vitals glass">
+        <div class="stat">
+          <span class="label">氧气</span>
+          <div class="bar"><i id="oxygen-fill" class="oxygen"></i></div>
+          <b id="oxygen-val">100</b>
+        </div>
+        <div class="stat">
+          <span class="label">体力</span>
+          <div class="bar"><i id="stamina-fill" class="stamina"></i></div>
+          <b id="stamina-val">100</b>
+        </div>
+      </div>
+
+      <div class="topcenter">
+        <div id="phase-label">鼠王巡视</div>
+        <div id="timer">10:00</div>
+        <div id="phase-track"><i id="phase-progress"></i></div>
+      </div>
+
+      <div id="team-panel" class="glass">
+        <h4>队伍状态</h4>
+        <ul id="team-list"></ul>
+      </div>
+
+      <div id="boss-panel" class="glass">
+        <span>鼠王</span>
+        <b id="boss-state">巡视</b>
+      </div>
+
+      <div id="extract-banner" class="hidden">
+        撤离窗口 <b id="extract-count">14</b> s
+      </div>
+
+      <div id="warning-banner" class="hidden"></div>
+
+      <div id="prompt" class="hidden">
+        <b id="prompt-text"></b>
+        <div class="bar small"><i id="prompt-fill"></i></div>
+      </div>
+
+      <div id="spectate" class="hidden">观战中 · <b id="spectate-name"></b> · ← → 切换视角</div>
+
+      <div id="toasts"></div>
+    </div>
+
+    <div id="pause-overlay" class="overlay hidden">
+      <div class="glass panel">
+        <h2>已暂停</h2>
+        <p>点击画面继续</p>
+      </div>
+    </div>
+
+    <div id="start-screen" class="overlay">
+      <div class="start-inner">
+        <div class="title-wrap">
+          <p class="eyebrow">RAT KING DUNGEON</p>
+          <h1>鼠王地牢</h1>
+          <p class="tagline">在共同威胁下合作，在有限资源中竞争</p>
+        </div>
+
+        <p class="lead">
+          封闭的圆柱水牢里，鼠王拖着金属骨骼巡视。潜水、开盖换气、偷食、绕背躲锤，替队友挡下鱼钩；
+          救援闸门开启后，活着走进撤离区，就是你的个人胜利——多人可以同时获胜，但排名只属于活得漂亮的人。
+        </p>
+
+        <div class="modes">
+          <button class="mode-btn primary" data-duration="0">
+            <b>标准局</b>
+            <span>10 分钟 · 完整体验三个阶段</span>
+          </button>
+          <button class="mode-btn" data-duration="1">
+            <b>快速局</b>
+            <span>4 分钟 · 快速验证核心循环</span>
+          </button>
+        </div>
+
+        <div class="controls">
+          <div><kbd>W A S D</kbd><span>游泳 / 奔跑</span></div>
+          <div><kbd>鼠标</kbd><span>视角 · 点击锁定</span></div>
+          <div><kbd>Space</kbd><span>上浮</span></div>
+          <div><kbd>Ctrl</kbd><span>下潜</span></div>
+          <div><kbd>Shift</kbd><span>加速 / 奔跑</span></div>
+          <div><kbd>E</kbd><span>交互 · 长按开盖 / 拖拽 / 绞盘</span></div>
+          <div><kbd>Esc</kbd><span>暂停</span></div>
+          <div><kbd>滚轮</kbd><span>调整镜头距离</span></div>
+        </div>
+
+        <div class="start-foot">
+          <p id="start-tip">水下会持续消耗氧气</p>
+          <div class="start-actions">
+            <button id="sound-btn" class="ghost-btn">音效：开</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="end-screen" class="overlay hidden">
+      <div class="end-inner">
+        <p class="eyebrow">ROUND RESULT</p>
+        <h2 id="end-title">撤离成功</h2>
+        <p id="end-sub"></p>
+        <div id="rank-table"></div>
+        <div class="end-actions">
+          <button id="restart-btn" class="mode-btn primary">
+            <b>再来一局</b>
+            <span>同样的规则，不同的排名</span>
+          </button>
+          <button id="menu-btn" class="ghost-btn">返回菜单</button>
+          <button id="sound-btn-end" class="ghost-btn">音效：开</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="loading">正在打捞鼠王地牢…</div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
