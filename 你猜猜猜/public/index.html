@@ -1,0 +1,220 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
+  <meta name="theme-color" content="#070a14" />
+  <title>你猜猜猜 · 汽水堆叠推理</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%230b1220'/%3E%3Crect x='22' y='12' width='20' height='40' rx='6' fill='%23ffb454'/%3E%3Ctext x='32' y='40' font-size='22' text-anchor='middle' fill='%230b1220' font-family='sans-serif' font-weight='bold'%3E%3F%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/css/style.css" />
+</head>
+<body>
+  <div class="backdrop">
+    <div class="glow glow-a"></div>
+    <div class="glow glow-b"></div>
+    <div class="glow glow-c"></div>
+    <div class="grid-lines"></div>
+  </div>
+
+  <div class="app">
+    <!-- ================= 入口 ================= -->
+    <section class="screen entry" id="entry-screen">
+      <div class="entry-layout">
+        <div class="entry-hero">
+          <div class="hero-cans" id="hero-cans"></div>
+          <p class="eyebrow">LAN PARTY GAME</p>
+          <h1 class="game-title">你猜猜猜</h1>
+          <p class="game-tagline">神秘箱里封着竖排汽水罐，<br />你只能靠「位置正确数」的提示，<br />推理出唯一的堆叠顺序。</p>
+          <div class="hero-meta">
+            <span class="meta-pill">4 个回合</span>
+            <span class="meta-pill">3 → 6 罐</span>
+            <span class="meta-pill">多人竞速</span>
+          </div>
+        </div>
+
+        <div class="entry-card">
+          <div class="card-head">
+            <h2>进入游戏</h2>
+            <span class="card-badge">局域网联机</span>
+          </div>
+          <label class="field">
+            <span>你的昵称</span>
+            <input id="name-input" maxlength="10" autocomplete="nickname" placeholder="例如：汽水侦探" />
+          </label>
+          <button class="btn primary wide" id="create-btn">创建房间</button>
+          <div class="divider"><span>或加入朋友的房间</span></div>
+          <div class="join-row">
+            <input id="code-input" maxlength="5" placeholder="输入 5 位房间码" />
+            <button class="btn teal" id="join-btn">加入</button>
+          </div>
+          <p class="entry-tip" id="entry-tip">房主创建房间后，其他人用手机扫码即可加入。</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 大厅 ================= -->
+    <section class="screen lobby hidden" id="lobby-screen">
+      <div class="lobby-card">
+        <div class="lobby-top">
+          <div class="lobby-info">
+            <p class="eyebrow">ROOM CODE</p>
+            <div class="room-code" id="lobby-code">-----</div>
+            <p class="lobby-sub">扫码或输入房间码加入 · <b id="lobby-count">1</b> / 8 人</p>
+            <div class="lobby-link">
+              <span id="join-link">生成邀请链接中…</span>
+              <button class="btn ghost tiny" id="copy-link">复制链接</button>
+            </div>
+          </div>
+          <div class="qr-box">
+            <img id="qr-img" alt="房间二维码" />
+            <span class="qr-corner tl"></span>
+            <span class="qr-corner br"></span>
+          </div>
+        </div>
+
+        <div class="lobby-players" id="lobby-players"></div>
+
+        <div class="lobby-bottom">
+          <div class="lobby-rules">
+            <h3>玩法</h3>
+            <ol>
+              <li>神秘箱竖着封存 N 罐汽水，顺序不可见。</li>
+              <li>把待放置区的汽水拖进立柱，排出你的猜测。</li>
+              <li>确认后只会得知「几个位置正确」，不断逼近答案。</li>
+              <li>依次通过 3、4、5、6 罐四个回合，最快通关者夺冠。</li>
+            </ol>
+          </div>
+          <div class="lobby-actions">
+            <button class="btn primary big" id="start-btn">开始游戏</button>
+            <p class="muted hidden" id="waiting-tip">等待房主开始游戏…</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ================= 游戏 ================= -->
+    <section class="screen game hidden" id="game-screen">
+      <header class="hud">
+        <div class="hud-brand">
+          <span class="brand-dot"></span>
+          <span>你猜猜猜</span>
+        </div>
+        <div class="hud-chips">
+          <div class="chip"><span>回合</span><b id="hud-round">1 / 4</b></div>
+          <div class="chip"><span>汽水</span><b id="hud-n">3 罐</b></div>
+          <div class="chip"><span>尝试</span><b id="hud-attempts">0</b></div>
+          <div class="chip timer"><span>用时</span><b id="hud-timer">00:00</b></div>
+          <div class="chip code"><span>房间</span><b id="hud-code">-----</b></div>
+        </div>
+      </header>
+
+      <div class="game-body">
+        <div class="board">
+          <section class="zone tray-zone">
+            <div class="zone-head">
+              <h2>待放置</h2>
+              <span class="zone-count" id="tray-count">3 罐</span>
+            </div>
+            <div class="tray" id="tray">
+              <div class="tray-glow"></div>
+              <div class="tray-items" id="tray-items"></div>
+              <div class="tray-surface"></div>
+            </div>
+            <p class="zone-tip">点击拾取，或直接拖拽</p>
+          </section>
+
+          <section class="zone stack-zone">
+            <div class="zone-head">
+              <h2>堆叠立柱</h2>
+              <span class="zone-count" id="stack-count">0 / 3</span>
+            </div>
+            <div class="pedestal">
+              <div class="stack-column" id="stack"></div>
+              <div class="pedestal-base"></div>
+              <div class="pedestal-light"></div>
+            </div>
+            <p class="zone-tip">自下而上 · 点击立柱插入 / 取回</p>
+          </section>
+
+          <section class="zone crate-zone">
+            <div class="zone-head">
+              <h2>神秘箱</h2>
+              <span class="zone-count" id="crate-status">已封存</span>
+            </div>
+            <div class="crate-stage">
+              <div class="crate" id="crate">
+                <div class="crate-lid">
+                  <div class="lid-panel"></div>
+                </div>
+                <div class="crate-box">
+                  <div class="crate-inner" id="crate-inner"></div>
+                  <div class="crate-door left"></div>
+                  <div class="crate-door right"></div>
+                  <div class="crate-lock"><span>?</span></div>
+                  <div class="crate-label">MYSTERY BOX</div>
+                </div>
+              </div>
+              <div class="crate-ground"></div>
+            </div>
+            <p class="zone-tip" id="crate-tip">全部猜中后自动开箱</p>
+          </section>
+        </div>
+
+        <aside class="rail">
+          <div class="rail-head">
+            <h3>其他玩家</h3>
+            <span class="live-badge"><i></i>LIVE</span>
+          </div>
+          <div class="rail-list" id="rail-list"></div>
+          <div class="rail-empty" id="rail-empty">
+            <div class="rail-empty-icon"></div>
+            <p>还没有其他玩家</p>
+            <span>分享房间码，邀请好友一起推理</span>
+          </div>
+        </aside>
+      </div>
+
+      <footer class="controls">
+        <div class="feedback" id="feedback">
+          <span class="feedback-icon" id="feedback-icon">?</span>
+          <div class="feedback-text">
+            <b id="feedback-title">尚未提交</b>
+            <span id="feedback-desc">按你的猜测堆好全部汽水，然后确认</span>
+          </div>
+        </div>
+        <div class="attempts-wrap">
+          <span class="attempts-label">本回合记录</span>
+          <div class="attempts-track" id="attempts-track"></div>
+        </div>
+        <div class="control-buttons">
+          <button class="btn ghost" id="reset-btn">全部取回</button>
+          <button class="btn primary" id="confirm-btn" disabled>确认堆叠</button>
+        </div>
+      </footer>
+    </section>
+  </div>
+
+  <!-- ================= 胜利结算 ================= -->
+  <div class="overlay hidden" id="victory">
+    <div class="victory-card">
+      <div class="victory-rays"></div>
+      <p class="eyebrow">CHAMPION</p>
+      <div class="trophy"><span>1</span><i></i></div>
+      <h2 id="victory-name">冠军</h2>
+      <p class="victory-time" id="victory-time">用时 00:00</p>
+      <p class="victory-sub" id="victory-sub">率先完成全部 4 个回合</p>
+      <div class="podium" id="victory-rank"></div>
+      <div class="victory-actions">
+        <button class="btn primary" id="replay-btn">再来一局</button>
+        <button class="btn ghost" id="leave-btn">返回首页</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="ghost-holder" id="ghost-holder"></div>
+  <div class="toast hidden" id="toast"></div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>
