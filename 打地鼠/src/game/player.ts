@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { PLAYER, ROOM } from '../config';
+import { PLAYER, ROOM, ROLES } from '../config';
+import type { RoleId } from '../config';
 import type { EliminationReason, PlayerMode, PlayerState } from '../types';
 import { clamp, damp } from '../utils';
 import { createPlayerModel, type PlayerModel } from '../scene/actors';
@@ -18,6 +19,14 @@ export function createEmptyScore(): PlayerState['score'] {
   };
 }
 
+/** 体力低于 1/3 后，移速随剩余体力线性下降 */
+export function staminaSpeedFactor(stamina: number): number {
+  const ratio = clamp(stamina / PLAYER.maxStamina, 0, 1);
+  const threshold = 1 / 3;
+  if (ratio >= threshold) return 1;
+  return PLAYER.exhaustedSpeed + (1 - PLAYER.exhaustedSpeed) * (ratio / threshold);
+}
+
 export class Player {
   readonly state: PlayerState;
   readonly model: PlayerModel;
@@ -25,11 +34,19 @@ export class Player {
   private flashTimer = 0;
   private baseColor: THREE.Color;
 
-  constructor(id: number, name: string, color: number, isBot: boolean, spawn: { x: number; y: number; z: number }) {
+  constructor(
+    id: number,
+    name: string,
+    color: number,
+    isBot: boolean,
+    spawn: { x: number; y: number; z: number },
+    role: RoleId
+  ) {
     this.state = {
       id,
       name,
       isBot,
+      role,
       color,
       position: { ...spawn },
       yaw: 0,
@@ -48,8 +65,10 @@ export class Player {
       score: createEmptyScore(),
       atSurface: false,
       speed: 0,
+      skillCooldown: 0,
+      skillActiveTimer: 0,
     };
-    this.model = createPlayerModel(color, name);
+    this.model = createPlayerModel(color, name, role);
     this.model.group.position.set(spawn.x, spawn.y, spawn.z);
     this.baseColor = new THREE.Color(color);
   }
@@ -62,9 +81,16 @@ export class Player {
     return this.alive;
   }
 
+  /** 难度对氧气/体力消耗的倍率 */
+  private drainMultiplier = 1;
+
+  setDrainMultiplier(mult: number): void {
+    this.drainMultiplier = mult;
+  }
+
   setMode(mode: PlayerMode): void {
     this.state.mode = mode;
-    if (mode !== 'stunned') this.state.stunTimer = 0;
+    if (mode !== 'stunned' && mode !== 'knocked') this.state.stunTimer = 0;
   }
 
   /** 每帧生存数值结算；返回是否因缺氧死亡 */
@@ -82,21 +108,43 @@ export class Player {
     }
     s.survivalTime += dt;
     s.atSurface = atSurface;
+    const skillActive = s.skillActiveTimer > 0;
 
     if (s.mode === 'water' || s.mode === 'climb') {
-      s.oxygen += (atSurface ? PLAYER.oxygenSurfaceGain : -PLAYER.oxygenDrain) * (s.mode === 'climb' ? 0.4 : 1) * dt;
-      s.stamina += (moving ? -(swimmingBoost ? PLAYER.staminaSwim * 1.7 : PLAYER.staminaSwim) : -PLAYER.staminaFloat) * dt;
+      const oxygenMult = ROLES[s.role].oxygen;
+      s.oxygen +=
+        (atSurface
+          ? PLAYER.oxygenSurfaceGain
+          : -PLAYER.oxygenDrain * oxygenMult * this.drainMultiplier * (skillActive ? 2.2 : 1)) *
+        (s.mode === 'climb' ? 0.4 : 1) *
+        dt;
+      s.stamina +=
+        (moving
+          ? -(swimmingBoost ? PLAYER.staminaSwim * 1.7 : PLAYER.staminaSwim) *
+            this.drainMultiplier *
+            (skillActive ? 2 : 1)
+          : -PLAYER.staminaFloat * this.drainMultiplier) * dt;
     } else if (s.mode === 'floor' || s.mode === 'drop') {
       s.oxygen += PLAYER.oxygenFloorGain * dt;
       if (moving) {
-        s.stamina += -(sprinting ? PLAYER.staminaRun : PLAYER.staminaRun * 0.35) * dt;
+        s.stamina +=
+          -(sprinting ? PLAYER.staminaRun : PLAYER.staminaRun * 0.35) *
+          this.drainMultiplier *
+          (skillActive ? 2 : 1) *
+          dt;
       } else {
         s.stamina += PLAYER.staminaFloorRegen * dt;
       }
-    } else if (s.mode === 'stunned') {
+    } else if (s.mode === 'stunned' || s.mode === 'knocked') {
       const underwater = s.position.y < ROOM.waterY - 0.5;
-      s.oxygen += (underwater ? -PLAYER.oxygenDrain * 0.75 : PLAYER.oxygenFloorGain * 0.5) * dt;
+      const oxygenMult = ROLES[s.role].oxygen;
+      s.oxygen +=
+        (underwater
+          ? -PLAYER.oxygenDrain * 0.75 * oxygenMult * this.drainMultiplier
+          : PLAYER.oxygenFloorGain * 0.5) * dt;
       s.stamina += PLAYER.staminaFloorRegen * 0.4 * dt;
+    } else if (s.mode === 'hooked') {
+      // 被鱼钩拖拽期间暂停生存数值结算
     }
 
     s.oxygen = clamp(s.oxygen, 0, PLAYER.maxOxygen);
@@ -115,6 +163,33 @@ export class Player {
     this.state.action = null;
     this.state.channelTarget = null;
     this.flashTimer = 0.4;
+  }
+
+  /** 被野蛮冲撞撞倒：短暂倒地，僵直结束后自动恢复 */
+  applyKnockdown(duration: number): void {
+    if (!this.alive) return;
+    this.state.mode = 'knocked';
+    this.state.stunTimer = duration;
+    this.state.action = null;
+    this.state.channelTarget = null;
+    this.state.beingDragged = false;
+    this.state.atSurface = false;
+    this.state.speed = 0;
+    this.flashTimer = 0.3;
+  }
+
+  /** 被鱼钩勾住：暂停自主行动，由鼠王拖拽到身边 */
+  applyHooked(): void {
+    if (!this.alive) return;
+    this.state.mode = 'hooked';
+    this.state.stunTimer = 0;
+    this.state.action = null;
+    this.state.channelTarget = null;
+    this.state.draggingId = null;
+    this.state.beingDragged = false;
+    this.state.atSurface = false;
+    this.state.speed = 0;
+    this.flashTimer = 0.35;
   }
 
   eliminate(reason: EliminationReason): void {
@@ -159,7 +234,18 @@ export class Player {
     const swim = s.mode === 'water' || s.mode === 'climb';
     const moving = moveSpeed > 0.15;
 
-    if (s.mode === 'stunned') {
+    if (s.mode === 'hooked') {
+      // 被钩住：身体后仰、双臂挣扎，提示正被拖向鼠王
+      m.body.rotation.x = damp(m.body.rotation.x, -0.35, 10, dt);
+      m.body.rotation.z = Math.sin(this.animTime * 13) * 0.18;
+      m.body.position.y = damp(m.body.position.y, 0.08, 8, dt);
+      m.leftArm.rotation.x = -2.2 + Math.sin(this.animTime * 12) * 0.35;
+      m.rightArm.rotation.x = -2.2 - Math.sin(this.animTime * 12) * 0.35;
+      m.leftLeg.rotation.x = Math.sin(this.animTime * 9) * 0.4;
+      m.rightLeg.rotation.x = -Math.sin(this.animTime * 9) * 0.4;
+      m.ringMat.color.setHex(0xff4a2a);
+      m.ringMat.opacity = 0.9;
+    } else if (s.mode === 'stunned' || s.mode === 'knocked') {
       m.body.rotation.x = damp(m.body.rotation.x, -1.35, 10, dt);
       m.body.rotation.z = damp(m.body.rotation.z, 0.5, 10, dt);
       m.body.position.y = damp(m.body.position.y, 0.25, 8, dt);
@@ -229,7 +315,7 @@ export class Player {
 
     // 名字标签：深水时贴近头顶，避免浮到地板之上穿帮
     const deepUnderwater = s.position.y < -1.35;
-    m.label.position.y = deepUnderwater ? 1.2 : 2.28;
+    m.label.position.y = deepUnderwater ? 1.0 : 1.95;
     void cameraYaw;
   }
 }

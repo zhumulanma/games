@@ -10,7 +10,6 @@ interface LidVisual {
   status: THREE.Mesh;
   statusMat: THREE.MeshBasicMaterial;
   glint: THREE.PointLight;
-  rails: THREE.Group;
 }
 
 interface TableVisual {
@@ -32,6 +31,8 @@ export interface Obstacle {
   x: number;
   z: number;
   r: number;
+  /** 冲撞时小型障碍可被撞开，大型障碍会阻挡 */
+  kind: 'small' | 'large';
 }
 
 const TAU = Math.PI * 2;
@@ -336,19 +337,6 @@ export class DungeonRoom {
       lid.position.set(center.x, 0.08, center.z);
       this.group.add(lid);
 
-      const rails = new THREE.Group();
-      [-1, 1].forEach((side) => {
-        const rail = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.09, ROOM.holeRadius * 2 + 0.3), railMat);
-        rail.position.set(
-          center.x + Math.cos(angle) * side * (ROOM.holeRadius + 0.16),
-          0.03,
-          center.z + Math.sin(angle) * side * (ROOM.holeRadius + 0.16)
-        );
-        rail.rotation.y = -angle;
-        rails.add(rail);
-      });
-      this.group.add(rails);
-
       const statusMat = new THREE.MeshBasicMaterial({ color: 0xff4a3d });
       const status = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 10), statusMat);
       status.position.set(
@@ -419,7 +407,6 @@ export class DungeonRoom {
         status,
         statusMat,
         glint,
-        rails,
       });
       // 记录切向滑动方向（用于视觉）
       lid.userData.slide = tangent;
@@ -503,7 +490,7 @@ export class DungeonRoom {
         recoverTimer: 0,
         eatCooldown: 0,
       });
-      this.obstacles.push({ x: center.x, z: center.z, r: 0.95 });
+      this.obstacles.push({ x: center.x, z: center.z, r: 0.95, kind: 'small' });
     }
   }
 
@@ -520,18 +507,19 @@ export class DungeonRoom {
       const base = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 1.0, 0.35, 14), baseMat);
       base.position.set(p.x, 0.17, p.z);
       this.group.add(base);
-      this.obstacles.push({ x: p.x, z: p.z, r: 0.95 });
+      this.obstacles.push({ x: p.x, z: p.z, r: 0.95, kind: 'large' });
     }
   }
 
   private buildCover(): void {
     const crateMat = new THREE.MeshStandardMaterial({ color: 0x5a4630, roughness: 0.9, metalness: 0.08 });
     const metalMat = new THREE.MeshStandardMaterial({ color: 0x424c52, roughness: 0.72, metalness: 0.55 });
+    // 掩体整体内移，给鼠王和玩家留出靠墙通道
     const coverData: { a: number; r: number; w: number; h: number; d: number }[] = [
-      { a: Math.PI * 0.28, r: 9.4, w: 2.4, h: 1.5, d: 0.5 },
-      { a: Math.PI * 0.72, r: 9.0, w: 0.5, h: 1.8, d: 2.6 },
-      { a: Math.PI * 1.25, r: 9.3, w: 2.0, h: 1.3, d: 0.55 },
-      { a: Math.PI * 1.7, r: 8.8, w: 0.55, h: 1.6, d: 2.2 },
+      { a: Math.PI * 0.28, r: 8.3, w: 2.4, h: 1.5, d: 0.5 },
+      { a: Math.PI * 0.72, r: 8.15, w: 0.5, h: 1.8, d: 2.6 },
+      { a: Math.PI * 1.25, r: 8.25, w: 2.0, h: 1.3, d: 0.55 },
+      { a: Math.PI * 1.7, r: 8.0, w: 0.55, h: 1.6, d: 2.2 },
     ];
     coverData.forEach((d) => {
       const p = ringPosition(d.r, d.a);
@@ -539,7 +527,7 @@ export class DungeonRoom {
       wall.position.set(p.x, d.h / 2, p.z);
       wall.rotation.y = -d.a;
       this.group.add(wall);
-      this.obstacles.push({ x: p.x, z: p.z, r: Math.max(d.w, d.d) * 0.5 });
+      this.obstacles.push({ x: p.x, z: p.z, r: Math.max(d.w, d.d) * 0.5, kind: 'large' });
     });
 
     for (let i = 0; i < 5; i++) {
@@ -550,7 +538,7 @@ export class DungeonRoom {
       crate.position.set(p.x, size / 2, p.z);
       crate.rotation.y = Math.random();
       this.group.add(crate);
-      this.obstacles.push({ x: p.x, z: p.z, r: size * 0.7 });
+      this.obstacles.push({ x: p.x, z: p.z, r: size * 0.7, kind: 'small' });
     }
   }
 
@@ -560,7 +548,7 @@ export class DungeonRoom {
     const brassMat = new THREE.MeshStandardMaterial({ color: 0x9c7b42, roughness: 0.45, metalness: 0.75 });
     for (let i = 0; i < ROUND.winchCount; i++) {
       const a = Math.PI * 0.08 + (i / ROUND.winchCount) * TAU;
-      const p = ringPosition(ROOM.floorRadius - 1.7, a);
+      const p = ringPosition(ROOM.floorRadius - 2.5, a);
       const group = new THREE.Group();
       group.position.set(p.x, 0, p.z);
       group.rotation.y = -a;
@@ -600,7 +588,7 @@ export class DungeonRoom {
       this.group.add(group);
       this.winchVisuals.push({ group, drum, glow: glowMat, crank });
       this.winches.push({ index: i, center: p, progress: 0, active: false });
-      this.obstacles.push({ x: p.x, z: p.z, r: 0.6 });
+      this.obstacles.push({ x: p.x, z: p.z, r: 0.6, kind: 'large' });
     }
   }
 
@@ -773,8 +761,9 @@ export class DungeonRoom {
   }
 
   /** 阻挡检测：返回是否被障碍物阻挡（用于简单滑动碰撞） */
-  resolveObstacles(pos: { x: number; z: number }, radius: number): void {
+  resolveObstacles(pos: { x: number; z: number }, radius: number, ignoreSmall = false): void {
     for (const o of this.obstacles) {
+      if (ignoreSmall && o.kind === 'small') continue;
       const dx = pos.x - o.x;
       const dz = pos.z - o.z;
       const minDist = o.r + radius;
@@ -791,6 +780,28 @@ export class DungeonRoom {
       pos.x = (pos.x / distFromCenter) * maxR;
       pos.z = (pos.z / distFromCenter) * maxR;
     }
+  }
+
+  /** 线段是否被大型障碍阻挡（用于野蛮冲撞选路） */
+  hasLargeObstacleOnSegment(
+    x1: number,
+    z1: number,
+    x2: number,
+    z2: number,
+    radius: number
+  ): boolean {
+    const dx = x2 - x1;
+    const dz = z2 - z1;
+    const lenSq = dx * dx + dz * dz;
+    for (const o of this.obstacles) {
+      if (o.kind !== 'large') continue;
+      const t = lenSq > 1e-6 ? clamp(((o.x - x1) * dx + (o.z - z1) * dz) / lenSq, 0, 1) : 0;
+      const px = x1 + dx * t;
+      const pz = z1 + dz * t;
+      const rr = o.r + radius;
+      if ((o.x - px) ** 2 + (o.z - pz) ** 2 <= rr * rr) return true;
+    }
+    return false;
   }
 
   // ------------------------------------------------------------------ 状态操作

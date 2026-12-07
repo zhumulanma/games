@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { PLAYER, ROOM, ROUND } from '../config';
+import { PLAYER, ROLES, ROOM, ROUND } from '../config';
 import type { PhaseIndex } from '../config';
 import { clamp, dist2D } from '../utils';
 import type { DungeonRoom } from '../scene/room';
 import type { Boss } from './boss';
+import { staminaSpeedFactor } from './player';
 import type { Player } from './player';
 
 export interface BotContext {
@@ -22,7 +23,9 @@ export interface BotContext {
   /** 食物消耗 */
   eatFood: (tableIndex: number) => boolean;
   /** 绞盘贡献 */
-  addWinch: (index: number, amount: number) => boolean;
+  addWinch: (index: number, amount: number, actor?: Player) => boolean;
+  /** 医生救治击晕队友 */
+  heal: (doctor: Player, victim: Player) => void;
 }
 
 type BotTask =
@@ -33,6 +36,7 @@ type BotTask =
   | 'eat'
   | 'rescue'
   | 'drag'
+  | 'heal'
   | 'extract'
   | 'winch'
   | 'climbUp'
@@ -45,6 +49,8 @@ export class BotController {
   private targetTable = -1;
   private channel = 0;
   private dragTimer = 0;
+  private healTimer = 0;
+  private healTargetId = -1;
   private decisionTimer = 0;
   private taskTimer = 0;
   private roamTarget = new THREE.Vector3();
@@ -64,7 +70,7 @@ export class BotController {
     if (!p.alive) return;
     if (s.beingDragged) return;
 
-    if (s.mode === 'stunned') {
+    if (s.mode === 'stunned' || s.mode === 'knocked' || s.mode === 'hooked') {
       if (s.draggingId !== null) {
         const victim = ctx.players.find((p) => p.state.id === s.draggingId);
         if (victim) victim.state.beingDragged = false;
@@ -72,6 +78,9 @@ export class BotController {
       }
       this.channel = 0;
       this.extractHold = 0;
+      this.healTimer = 0;
+      this.healTargetId = -1;
+      if (this.task === 'heal') this.task = 'idle';
       return;
     }
 
@@ -111,7 +120,7 @@ export class BotController {
     if (s.action === 'eat') {
       const t = this.targetTable;
       if (t >= 0 && ctx.eatFood(t)) {
-        s.stamina = clamp(s.stamina + PLAYER.foodStamina, 0, PLAYER.maxStamina);
+        s.stamina = clamp(s.stamina + PLAYER.foodStamina * ROLES[s.role].food, 0, PLAYER.maxStamina);
       }
       s.action = null;
       s.mode = 'floor';
@@ -166,7 +175,7 @@ export class BotController {
     s.mode = 'floor';
     s.action = 'eat';
     s.actionTimer = 0;
-    s.actionTotal = PLAYER.eatTime;
+    s.actionTotal = PLAYER.eatTime * ROLES[s.role].eat;
     s.speed = 0;
     this.task = 'eat';
   }
@@ -199,6 +208,10 @@ export class BotController {
       this.updateDrag(dt, ctx);
       return;
     }
+    if (this.task === 'heal') {
+      this.updateHeal(dt, ctx);
+      return;
+    }
     this.tryRescue(dt, ctx);
 
     // 3) 进食
@@ -228,7 +241,7 @@ export class BotController {
           this.channel += dt;
           if (this.channel >= 1) {
             this.channel = 0;
-            const done = ctx.addWinch(winch, 1);
+            const done = ctx.addWinch(winch, 1, this.player);
             if (done) ctx.credit(this.player, 'winch', 20);
           }
           return;
@@ -366,10 +379,10 @@ export class BotController {
     if (best < 2.2) {
       s.speed = 0;
       this.channel += dt;
-      if (this.channel > 0.4 && this.channel < 0.4 + dt) ctx.toggleLid(lidIndex, this.player);
-      if (this.channel > 2.0) {
+      if (this.channel >= 2 / ROLES[s.role].switch) {
         this.channel = 0;
-        ctx.toggleLid(lidIndex, this.player);
+        const lid = ctx.room.lids[lidIndex];
+        if (lid && !lid.open) ctx.toggleLid(lidIndex, this.player);
         this.task = 'idle';
       }
     } else {
@@ -377,11 +390,12 @@ export class BotController {
     }
   }
 
-  // ------------------------------------------------------------------ 拖拽救援
-  private tryRescue(_dt: number, ctx: BotContext): void {
+  // ------------------------------------------------------------------ 救援 / 救治
+  private tryRescue(dt: number, ctx: BotContext): void {
     const s = this.player.state;
     if (this.task === 'drag') return;
     if (s.stamina < 25) return;
+
     for (const other of ctx.players) {
       if (!other.alive || other === this.player) continue;
       if (other.state.mode !== 'stunned') continue;
@@ -389,6 +403,20 @@ export class BotController {
       const d = dist2D(s.position.x, s.position.z, other.state.position.x, other.state.position.z);
       if (d > 9) continue;
       const bossDist = dist2D(ctx.boss.position.x, ctx.boss.position.z, other.state.position.x, other.state.position.z);
+      if (s.role === 'doctor') {
+        // 医生优先在安全距离边缘抢救治，避免队友 8 秒后死亡
+        if (bossDist < 3.2) continue;
+        this.task = 'rescue';
+        if (d < 2.0) {
+          this.task = 'heal';
+          this.healTargetId = other.state.id;
+          this.healTimer = 0;
+          s.speed = 0;
+        } else {
+          this.moveToward(other.state.position.x, other.state.position.z, PLAYER.runSpeed, dt, ctx);
+        }
+        return;
+      }
       if (bossDist < 7.5) continue;
       this.task = 'rescue';
       if (d < 1.9) {
@@ -397,9 +425,35 @@ export class BotController {
         this.task = 'drag';
         this.dragTimer = 0;
       } else {
-        this.moveToward(other.state.position.x, other.state.position.z, PLAYER.runSpeed, _dt, ctx);
+        this.moveToward(other.state.position.x, other.state.position.z, PLAYER.runSpeed, dt, ctx);
       }
       return;
+    }
+  }
+
+  private updateHeal(dt: number, ctx: BotContext): void {
+    const s = this.player.state;
+    const victim = ctx.players.find((p) => p.state.id === this.healTargetId);
+    if (!victim || !victim.alive || victim.state.mode !== 'stunned' || victim.state.beingDragged) {
+      this.task = 'idle';
+      this.healTargetId = -1;
+      this.healTimer = 0;
+      return;
+    }
+    const d = dist2D(s.position.x, s.position.z, victim.state.position.x, victim.state.position.z);
+    if (d > 2.4) {
+      this.task = 'rescue';
+      this.healTimer = 0;
+      return;
+    }
+    s.speed = 0;
+    s.yaw = Math.atan2(victim.state.position.x - s.position.x, victim.state.position.z - s.position.z);
+    this.healTimer += dt;
+    if (this.healTimer >= PLAYER.healTime) {
+      ctx.heal(this.player, victim);
+      this.task = 'idle';
+      this.healTargetId = -1;
+      this.healTimer = 0;
     }
   }
 
@@ -485,7 +539,7 @@ export class BotController {
       s.speed = 0;
       return;
     }
-    const effective = s.stamina <= 0 ? speed * PLAYER.exhaustedSpeed : speed;
+    const effective = speed * staminaSpeedFactor(s.stamina);
     const step = Math.min(d, effective * dt);
     s.yaw = Math.atan2(dx, dz);
     s.position.x += (dx / d) * step;
@@ -505,7 +559,8 @@ export class BotController {
       s.speed = 0;
       return;
     }
-    const effective = s.stamina <= 0 ? speed * PLAYER.exhaustedSpeed : speed;
+    const roleMult = s.mode === 'water' ? ROLES[s.role].swim : 1;
+    const effective = speed * roleMult * staminaSpeedFactor(s.stamina);
     const step = Math.min(d, effective * dt);
     s.yaw = Math.atan2(dx, dz);
     s.position.x += (dx / d) * step;

@@ -15,6 +15,7 @@
 
     <div id="hud" class="hidden">
       <div class="vitals glass">
+        <div class="role-tag" id="role-tag">潜水员 · 氧气消耗 -28%，游泳速度 +10%</div>
         <div class="stat">
           <span class="label">氧气</span>
           <div class="bar"><i id="oxygen-fill" class="oxygen"></i></div>
@@ -38,6 +39,30 @@
         <ul id="team-list"></ul>
       </div>
 
+      <div id="skill-panel" class="glass">
+        <h4>职业技能</h4>
+        <div id="skill-row" class="skill ready">
+          <kbd>Q</kbd>
+          <b id="skill-name">闭气冲刺</b>
+          <span id="skill-cd">就绪</span>
+        </div>
+        <p id="skill-desc">消耗大量氧气与体力，短时间大幅加速</p>
+      </div>
+
+      <div id="key-map" class="glass">
+        <h4>常用按键</h4>
+        <ul>
+          <li><kbd>WASD</kbd><span>移动</span></li>
+          <li><kbd>鼠标</kbd><span>视角</span></li>
+          <li><kbd>Shift</kbd><span>加速</span></li>
+          <li><kbd>Space</kbd><span>上浮</span></li>
+          <li><kbd>Ctrl</kbd><span>下潜</span></li>
+          <li><kbd>E</kbd><span>交互</span></li>
+          <li><kbd>Q</kbd><span>技能</span></li>
+          <li><kbd>Esc</kbd><span>暂停</span></li>
+        </ul>
+      </div>
+
       <div id="boss-panel" class="glass">
         <span>鼠王</span>
         <b id="boss-state">巡视</b>
@@ -54,7 +79,7 @@
         <div class="bar small"><i id="prompt-fill"></i></div>
       </div>
 
-      <div id="spectate" class="hidden">观战中 · <b id="spectate-name"></b> · ← → 切换视角</div>
+      <div id="spectate" class="hidden">观战中 · <b id="spectate-name"></b> · ← → / A D 切换视角</div>
 
       <div id="toasts"></div>
     </div>
@@ -79,6 +104,46 @@
           救援闸门开启后，活着走进撤离区，就是你的个人胜利——多人可以同时获胜，但排名只属于活得漂亮的人。
         </p>
 
+        <div class="role-pick">
+          <p class="role-label">选择职业</p>
+          <div class="roles">
+            <button class="role-btn active" data-role="diver">
+              <b>潜水员</b>
+              <span>氧气 -28% · 游速 +10% · Q 闭气冲刺</span>
+            </button>
+            <button class="role-btn" data-role="mechanic">
+              <b>机修工</b>
+              <span>开盖快 60% · Q 应急开合</span>
+            </button>
+            <button class="role-btn" data-role="doctor">
+              <b>医生</b>
+              <span>长按 E 救治 · Q 急救针</span>
+            </button>
+            <button class="role-btn" data-role="cook">
+              <b>厨师</b>
+              <span>食物 +60% · 声响更小 · Q 投掷诱饵</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="role-pick difficulty-pick">
+          <p class="role-label">选择难度</p>
+          <div class="roles difficulties">
+            <button class="role-btn diff-btn" data-difficulty="0">
+              <b>简单</b>
+              <span>鼠王迟缓 · 消耗 -20%</span>
+            </button>
+            <button class="role-btn diff-btn active" data-difficulty="1">
+              <b>困难</b>
+              <span>标准鼠王 · 标准消耗</span>
+            </button>
+            <button class="role-btn diff-btn" data-difficulty="2">
+              <b>疯狂</b>
+              <span>救援窗口 6 秒 · 冲撞更频繁 · 钩子预判</span>
+            </button>
+          </div>
+        </div>
+
         <div class="modes">
           <button class="mode-btn primary" data-duration="0">
             <b>标准局</b>
@@ -97,6 +162,7 @@
           <div><kbd>Ctrl</kbd><span>下潜</span></div>
           <div><kbd>Shift</kbd><span>加速 / 奔跑</span></div>
           <div><kbd>E</kbd><span>交互 · 长按开盖 / 拖拽 / 绞盘</span></div>
+          <div><kbd>Q</kbd><span>职业技能</span></div>
           <div><kbd>Esc</kbd><span>暂停</span></div>
           <div><kbd>滚轮</kbd><span>调整镜头距离</span></div>
         </div>

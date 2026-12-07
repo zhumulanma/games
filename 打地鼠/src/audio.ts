@@ -1,6 +1,8 @@
+type SampleKey = 'hookCastWater' | 'hookCastFloor' | 'hookReel' | 'hammerImpact' | 'bossLaugh';
+
 /**
- * 程序化音效引擎（WebAudio）
- * 不依赖外部音频资源，所有反馈音均由合成器生成。
+ * 音效引擎（WebAudio）
+ * 环境音与大部分反馈音由合成器生成，甩钩/收线使用外部 MP3 采样。
  */
 export class AudioEngine {
   private ctx: AudioContext | null = null;
@@ -9,6 +11,9 @@ export class AudioEngine {
   private ambience: { source: AudioBufferSourceNode; gain: GainNode; filter: BiquadFilterNode } | null = null;
   private heartbeatTimer = 0;
   private enabled = true;
+  private samples = new Map<SampleKey, AudioBuffer>();
+  private loading = new Set<SampleKey>();
+  private reel: { source: AudioBufferSourceNode; gain: GainNode } | null = null;
 
   /** 必须在用户手势后调用 */
   init(): void {
@@ -27,6 +32,45 @@ export class AudioEngine {
     const data = buffer.getChannelData(0);
     for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
     this.noiseBuffer = buffer;
+
+    this.loadSample('hookCastWater', 'audio/hook-cast-water.mp3');
+    this.loadSample('hookCastFloor', 'audio/hook-cast-floor.mp3');
+    this.loadSample('hookReel', 'audio/hook-reel-gear.mp3');
+    this.loadSample('hammerImpact', 'audio/heavy-heavy-blow-on-the-blade-of-the-sword.mp3');
+    this.loadSample('bossLaugh', 'audio/the-witch-turned-into-a-mouse-and-now-she-laughs.mp3');
+  }
+
+  private async loadSample(key: SampleKey, file: string): Promise<void> {
+    if (!this.ctx || this.samples.has(key) || this.loading.has(key)) return;
+    this.loading.add(key);
+    try {
+      const res = await fetch(`${import.meta.env.BASE_URL}${file}`);
+      if (!res.ok) throw new Error(`音频加载失败: ${file}`);
+      const data = await res.arrayBuffer();
+      this.samples.set(key, await this.ctx.decodeAudioData(data));
+    } catch {
+      // 采样加载失败时保留合成音效兜底
+    } finally {
+      this.loading.delete(key);
+    }
+  }
+
+  private playSample(
+    key: SampleKey,
+    gain: number,
+    loop = false
+  ): { source: AudioBufferSourceNode; gain: GainNode } | null {
+    const buffer = this.samples.get(key);
+    if (!buffer || !this.ready() || !this.enabled || !this.ctx || !this.master) return null;
+    const source = this.ctx.createBufferSource();
+    source.buffer = buffer;
+    source.loop = loop;
+    const g = this.ctx.createGain();
+    g.gain.value = gain;
+    source.connect(g);
+    g.connect(this.master);
+    source.start();
+    return { source, gain: g };
   }
 
   setEnabled(on: boolean): void {
@@ -174,6 +218,36 @@ export class AudioEngine {
     this.tone(300, 0.3, 'sawtooth', 0.1, 90);
   }
 
+  /** 甩钩入水：钓鱼抛杆（同组免费素材） */
+  hookCastWater(): void {
+    if (!this.playSample('hookCastWater', 0.9)) this.hookLaunch();
+  }
+
+  /** 甩钩打在地板上：钓鱼 drawrod */
+  hookCastFloor(): void {
+    if (!this.playSample('hookCastFloor', 0.9)) this.hookLaunch();
+  }
+
+  /** 收线齿轮声（循环播放，直到收回完成） */
+  hookReelStart(): void {
+    this.hookReelStop();
+    const voice = this.playSample('hookReel', 0.5, true);
+    if (voice) this.reel = voice;
+    else this.hookRetract();
+  }
+
+  hookReelStop(): void {
+    if (!this.reel) return;
+    try {
+      this.reel.source.stop();
+    } catch {
+      /* noop */
+    }
+    this.reel.source.disconnect();
+    this.reel.gain.disconnect();
+    this.reel = null;
+  }
+
   hookRetract(): void {
     this.tone(160, 0.4, 'sawtooth', 0.07, 420);
     this.noise(0.3, 0.08, 1600, 3);
@@ -184,9 +258,14 @@ export class AudioEngine {
     this.tone(90, 0.5, 'sawtooth', 0.08, 160);
   }
 
+  /** 大锤砸地 */
   hammerImpact(): void {
-    this.tone(58, 0.45, 'sine', 0.5, 26);
-    this.noise(0.35, 0.4, 260, 0.8, 'lowpass');
+    this.playSample('hammerImpact', 1);
+  }
+
+  /** 鼠王击败玩家后的笑声 */
+  bossLaugh(): void {
+    this.playSample('bossLaugh', 0.95);
   }
 
   bossStep(): void {

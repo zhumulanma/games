@@ -1,3 +1,4 @@
+import type { RoleId } from '../config';
 import type { Player } from '../game/player';
 
 export interface RankRow {
@@ -46,13 +47,21 @@ export class UI {
   private endSub = document.getElementById('end-sub')!;
   private rankTable = document.getElementById('rank-table')!;
   private loading = document.getElementById('loading')!;
+  private roleTag = document.getElementById('role-tag');
+  private skillRow = document.getElementById('skill-row');
+  private skillName = document.getElementById('skill-name');
+  private skillCd = document.getElementById('skill-cd');
+  private skillDesc = document.getElementById('skill-desc');
+
+  private selectedRole: RoleId = 'diver';
+  private selectedDifficulty = 1;
 
   private lastTeamKey = '';
   private lastPrompt = '';
   private lastWarning = '';
   private soundOn = true;
 
-  onStart?: (durationIndex: number) => void;
+  onStart?: (durationIndex: number, difficultyIndex: number) => void;
   onRestart?: () => void;
   onMenu?: () => void;
   onResumeClick?: () => void;
@@ -62,7 +71,19 @@ export class UI {
     document.querySelectorAll<HTMLButtonElement>('[data-duration]').forEach((btn) => {
       btn.addEventListener('click', () => {
         const idx = Number(btn.dataset.duration ?? '0');
-        this.onStart?.(idx);
+        this.onStart?.(idx, this.selectedDifficulty);
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-role]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectedRole = (btn.dataset.role as RoleId) ?? 'diver';
+        document.querySelectorAll('[data-role]').forEach((b) => b.classList.toggle('active', b === btn));
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-difficulty]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        this.selectedDifficulty = Number(btn.dataset.difficulty ?? '1');
+        document.querySelectorAll('[data-difficulty]').forEach((b) => b.classList.toggle('active', b === btn));
       });
     });
     document.getElementById('restart-btn')?.addEventListener('click', () => this.onRestart?.());
@@ -84,6 +105,14 @@ export class UI {
     // 随机提示
     const tip = document.getElementById('start-tip');
     if (tip) tip.textContent = PT_HINTS[Math.floor(Math.random() * PT_HINTS.length)];
+  }
+
+  getSelectedRole(): RoleId {
+    return this.selectedRole;
+  }
+
+  setRoleTag(text: string): void {
+    if (this.roleTag) this.roleTag.textContent = text;
   }
 
   hideLoading(): void {
@@ -121,9 +150,20 @@ export class UI {
     this.staminaFill.style.width = `${s}%`;
     this.staminaVal.textContent = Math.ceil(s).toString();
     this.oxygenFill.classList.toggle('low', o < 25);
-    this.staminaFill.classList.toggle('low', s < 20);
+    this.staminaFill.classList.toggle('low', s < 34);
     const lowRatio = o < 35 ? (35 - o) / 35 : 0;
     this.vignette.style.opacity = (lowRatio * 0.85).toFixed(2);
+  }
+
+  updateSkill(name: string, cooldown: number, active: boolean, desc = ''): void {
+    if (!this.skillRow || !this.skillName || !this.skillCd) return;
+    const ready = cooldown <= 0;
+    this.skillRow.classList.toggle('active', active);
+    this.skillRow.classList.toggle('cooling', !ready && !active);
+    this.skillRow.classList.toggle('ready', ready && !active);
+    this.skillName.textContent = name;
+    this.skillCd.textContent = active ? '使用中' : ready ? '就绪' : `${Math.ceil(cooldown)}s`;
+    if (this.skillDesc) this.skillDesc.textContent = desc;
   }
 
   updateTimer(text: string, phaseName: string, ratio: number): void {
@@ -156,11 +196,17 @@ export class UI {
         } else if (s.mode === 'climb') {
           status = '攀爬';
           cls = 'climb';
+        } else if (s.mode === 'hooked') {
+          status = '被鱼钩拖拽';
+          cls = 'stunned';
         } else if (s.mode === 'stunned') {
           status = `击晕 ${Math.ceil(s.stunTimer)}s`;
           cls = 'stunned';
+        } else if (s.mode === 'knocked') {
+          status = `撞倒 ${Math.ceil(s.stunTimer)}s`;
+          cls = 'stunned';
         } else if (s.mode === 'eliminated') {
-          status = s.elimination === 'drown' ? '溺水淘汰' : '挂尾淘汰';
+          status = s.elimination === 'drown' ? '溺水淘汰' : '击晕死亡';
           cls = 'dead';
         } else if (s.mode === 'extracted') {
           status = s.score.extractOrder > 0 ? `已撤离 #${s.score.extractOrder}` : '已撤离';

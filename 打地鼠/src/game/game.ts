@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { PHASE_NAMES, PLAYER, ROOM, ROUND, SCORE } from '../config';
-import type { PhaseIndex } from '../config';
+import { BOSS, DIFFICULTIES, PHASE_NAMES, PLAYER, ROLES, ROOM, ROUND, SCORE, SKILLS } from '../config';
+import type { DifficultyDef, PhaseIndex, RoleId, SkillDef } from '../config';
 import type { InteractTarget } from '../types';
 import { clamp, dist2D, formatTime } from '../utils';
 import { AudioEngine } from '../audio';
@@ -8,7 +8,7 @@ import { Input } from '../input';
 import { DungeonRoom } from '../scene/room';
 import { Boss } from './boss';
 import { BotController, type BotContext } from './bot';
-import { Player } from './player';
+import { Player, staminaSpeedFactor } from './player';
 import type { UI, RankRow } from '../ui/ui';
 import type { EliminationReason } from '../types';
 
@@ -20,10 +20,8 @@ interface GameDeps {
   ui: UI;
 }
 
-const PLAYER_COLORS = [0x62d2ea, 0xf0a95a, 0x9dd85c, 0xe98bbb];
-const PLAYER_NAMES = ['你', '阿潜', '老铆', '小铃'];
-const BOT_ROLES = ['潜水员', '机修工', '诱饵员'];
-const SWITCH_HOLD = 2;
+const BOT_NAMES = ['老铆', '小铃', '阿灶'];
+const BOT_ROLES: RoleId[] = ['mechanic', 'doctor', 'cook'];
 
 export class Game {
   private scene: THREE.Scene;
@@ -40,6 +38,8 @@ export class Game {
 
   private roundDuration = 600;
   private durationIndex = 0;
+  private difficultyIndex = 1;
+  private selectedRole: RoleId = 'diver';
   private timeLeft = 600;
   private elapsed = 0;
   private phase: PhaseIndex = 0;
@@ -50,16 +50,23 @@ export class Game {
   private paused = false;
   private everLocked = false;
   private extractionOrder = 0;
+  /** 距离上次减员的时间，用于触发鼠王暴怒 */
+  private noDeathTime = 0;
+  /** 已触发的暴怒等级，避免重复提示 */
+  private enrageStageApplied = 0;
 
   private camYaw = 0;
   private camPitch = 0.24;
   private camDist = 5.4;
   private shake = 0;
   private spectateId = -1;
+  private spectateSnap = false;
   private menuTime = 0;
   private lastUnderwater = false;
 
   private currentInteract: InteractTarget = { kind: null, id: -1, label: '', hold: false };
+  private healHold = 0;
+  private healTargetId = -1;
   private switchHold = 0;
   private switchLockIndex = -1;
   private extractHold = 0;
@@ -80,8 +87,8 @@ export class Game {
     this.scene.add(this.room.group);
     this.createBoss();
 
-    this.ui.onStart = (idx) => this.startRound(idx);
-    this.ui.onRestart = () => this.startRound(this.durationIndex);
+    this.ui.onStart = (durationIdx, difficultyIdx) => this.startRound(durationIdx, difficultyIdx);
+    this.ui.onRestart = () => this.startRound(this.durationIndex, this.difficultyIndex);
     this.ui.onMenu = () => this.showMenu();
     this.ui.onResumeClick = () => this.input.requestLock();
     this.ui.onSoundToggle = (on) => this.audio.setEnabled(on);
@@ -89,9 +96,15 @@ export class Game {
     this.setMenuCamera();
   }
 
+  private get difficulty(): DifficultyDef {
+    return DIFFICULTIES[this.difficultyIndex];
+  }
+
   // ------------------------------------------------------------------ 生命周期
-  startRound(durationIndex: number): void {
+  startRound(durationIndex: number, difficultyIndex = 1): void {
     this.durationIndex = durationIndex;
+    this.difficultyIndex = clamp(difficultyIndex, 0, DIFFICULTIES.length - 1);
+    this.selectedRole = this.ui.getSelectedRole();
     this.roundDuration = ROUND.durations[durationIndex]?.seconds ?? 600;
     this.timeLeft = this.roundDuration;
     this.elapsed = 0;
@@ -103,12 +116,15 @@ export class Game {
     this.paused = false;
     this.everLocked = false;
     this.extractionOrder = 0;
+    this.noDeathTime = 0;
+    this.enrageStageApplied = 0;
     this.switchHold = 0;
     this.switchLockIndex = -1;
     this.extractHold = 0;
     this.currentInteract = { kind: null, id: -1, label: '', hold: false };
     this.dragDistance = 0;
     this.spectateId = -1;
+    this.spectateSnap = false;
     this.shake = 0;
 
     this.room.reset();
@@ -119,6 +135,8 @@ export class Game {
     this.ui.hideStart();
     this.ui.clearToasts();
     this.ui.showHud();
+    const localRole = ROLES[this.local.state.role];
+    this.ui.setRoleTag(`${localRole.name} · ${localRole.perk}`);
     this.ui.setExtraction(null);
     this.ui.setSpectate(null);
     this.ui.setPrompt(null);
@@ -131,7 +149,10 @@ export class Game {
     this.lastUnderwater = true;
 
     this.ui.toast('先下潜找到洞口旁的开关，长按 E 打开洞盖换气', 'info');
-    this.ui.toast('被大锤击晕时，队友可长按 E 将你拖走', 'warn');
+    this.ui.toast(
+      `被大锤击晕后 ${this.difficulty.stunTime} 秒内未被医生救治会死亡；其他队友可长按 E 拖到安全位置`,
+      'warn'
+    );
 
     this.camYaw = 0;
     this.camPitch = 0.24;
@@ -143,12 +164,14 @@ export class Game {
     this.roundActive = false;
     this.ended = false;
     this.paused = false;
+    this.spectateSnap = false;
     this.ui.showStart();
     this.ui.setExtraction(null);
     this.ui.setSpectate(null);
     this.ui.setPrompt(null);
     this.ui.setUnderwater(false);
     this.ui.setPaused(false);
+    this.audio.hookReelStop();
     this.audio.stopAmbience();
     this.input.releaseLock();
     this.setMenuCamera();
@@ -175,8 +198,11 @@ export class Game {
         y: -3.3 - (i % 3) * 0.5,
         z: Math.sin(angle) * radius,
       };
-      const name = i === 0 ? PLAYER_NAMES[0] : `${PLAYER_NAMES[i]}·${BOT_ROLES[i - 1]}`;
-      const player = new Player(i, name, PLAYER_COLORS[i], i !== 0, spawn);
+      const role: RoleId = i === 0 ? this.selectedRole : BOT_ROLES[i - 1] ?? 'cook';
+      const roleDef = ROLES[role];
+      const name = i === 0 ? `你·${roleDef.name}` : `${BOT_NAMES[i - 1]}·${roleDef.name}`;
+      const player = new Player(i, name, roleDef.color, i !== 0, spawn, role);
+      player.setDrainMultiplier(this.difficulty.playerDrain);
       player.state.yaw = Math.random() * Math.PI * 2;
       this.players.push(player);
       this.scene.add(player.model.group);
@@ -210,20 +236,44 @@ export class Game {
           case 'hookWindup':
             this.audio.hookWindup();
             break;
-          case 'hookLaunch':
-            this.audio.hookLaunch();
+          case 'hookCastWater':
+            this.audio.hookCastWater();
+            break;
+          case 'hookCastFloor':
+            this.audio.hookCastFloor();
             break;
           case 'hookHit':
             this.audio.hookRetract();
+            break;
+          case 'hookReelStart':
+            this.audio.hookReelStart();
+            break;
+          case 'hookReelStop':
+            this.audio.hookReelStop();
             break;
         }
       },
       onHammerStun: (player) => {
         if (!player.alive) return;
-        player.applyStun(PLAYER.stunTime);
+        player.applyStun(this.difficulty.stunTime);
         this.audio.stun();
         if (player === this.local) this.shake = Math.max(this.shake, 0.55);
-        this.ui.toast(`${player.state.name} 被大锤击晕，队友可长按 E 拖走`, 'danger');
+        this.ui.toast(
+          `${player.state.name} 被大锤击晕，${this.difficulty.stunTime} 秒内需要医生救治`,
+          'danger'
+        );
+      },
+      onChargeStart: (target) => {
+        this.audio.bossLaugh();
+        this.ui.toast(`鼠王锁定 ${target.state.name} 所在的人群，发动野蛮冲撞！`, 'danger');
+        this.shake = Math.max(this.shake, 0.25);
+      },
+      onChargeKnockdown: (player) => {
+        if (!player.alive) return;
+        player.applyKnockdown(this.difficulty.chargeKnockdown);
+        this.audio.bossStep();
+        if (player === this.local) this.shake = Math.max(this.shake, 0.4);
+        this.ui.toast(`${player.state.name} 被撞倒，短暂僵直`, 'warn');
       },
       onHammerSlam: (x, z, tables) => {
         for (const idx of tables) {
@@ -244,24 +294,17 @@ export class Game {
       },
       onHookHit: (player, blocked, targetId) => {
         const target = this.players.find((p) => p.state.id === targetId);
-        const wasStunned = player.state.mode === 'stunned';
         if (blocked) {
           player.state.score.blocks += SCORE.blockHook;
           this.ui.toast(
-            `${player.state.name} 挡下鱼钩，救下了${target ? target.state.name : '队友'}`,
+            `${player.state.name} 挡下鱼钩，被拖向鼠王，救下了${target ? target.state.name : '队友'}`,
             'warn'
           );
         } else {
-          this.ui.toast(`${player.state.name} 被鱼钩挂尾淘汰`, 'danger');
-        }
-        this.audio.eliminated();
-        this.eliminatePlayer(player, wasStunned ? 'stun-hook' : 'hook');
-        this.boss.addWeight();
-        if (this.boss.weightStacks > 0) {
-          this.ui.toast(`鼠王负重 +1（移速与转身变慢）`, 'success');
+          this.ui.toast(`${player.state.name} 被鱼钩勾住，正被拖向鼠王`, 'danger');
         }
       },
-    });
+    }, this.difficulty);
     this.boss.setPhase(this.phase);
     this.scene.add(this.boss.root);
   }
@@ -301,6 +344,7 @@ export class Game {
 
     this.elapsed += clamped;
     this.updatePhase();
+    this.updateEnrage(clamped);
 
     if (this.timeLeft > 0) {
       this.timeLeft = Math.max(0, this.timeLeft - clamped);
@@ -328,7 +372,8 @@ export class Game {
       extract: (p) => this.extractPlayer(p),
       credit: (p, key, amount) => this.credit(p, key, amount),
       eatFood: (index) => this.room.consumeFood(index),
-      addWinch: (index, amount) => this.addWinch(index, amount),
+      addWinch: (index, amount, actor) => this.addWinch(index, amount, actor),
+      heal: (doctor, victim) => this.healPlayer(doctor, victim),
     };    for (const bot of this.bots) bot.update(clamped, botCtx);
 
     this.updateStunTimers(clamped);
@@ -386,6 +431,8 @@ export class Game {
     this.audio.gateAlarm();
     if (early) {
       this.boss.enrage();
+      this.enrageStageApplied = Math.max(this.enrageStageApplied, 1);
+      this.noDeathTime = 0;
       this.ui.toast('三台绞盘全部启动，逃生梯提前开启！鼠王被激怒', 'success');
     } else {
       this.extractionWindow = ROUND.extractWindow;
@@ -393,6 +440,28 @@ export class Game {
     }
     this.phase = 3;
     this.boss.setPhase(3);
+  }
+
+  /** 队伍长时间没有减员时，鼠王会逐级暴怒加压 */
+  private updateEnrage(dt: number): void {
+    this.noDeathTime += dt;
+    if (this.gateOpen || this.enrageStageApplied >= BOSS.enrageMaxLevel) return;
+    const scale = this.difficulty.enrageTimeScale;
+    const need =
+      (this.enrageStageApplied === 0 ? BOSS.enrageNoDeathTime : BOSS.enrageNoDeathTime2) * scale;
+    if (this.noDeathTime < need) return;
+    this.enrageStageApplied += 1;
+    this.noDeathTime = 0;
+    this.boss.enrage();
+    this.audio.phaseChange();
+    this.audio.bossLaugh();
+    this.shake = Math.max(this.shake, 0.35);
+    this.ui.toast(
+      this.enrageStageApplied === 1
+        ? '鼠王暴怒：队伍久未减员，它开始提速并缩短攻击间隔！'
+        : '鼠王彻底疯狂：暴怒升级，脚步与攻击更快！',
+      'danger'
+    );
   }
 
   // ------------------------------------------------------------------ 本地玩家控制
@@ -404,9 +473,9 @@ export class Game {
       return;
     }
 
-    if (s.mode === 'stunned' || s.beingDragged) {
+    if (s.mode === 'stunned' || s.mode === 'knocked' || s.mode === 'hooked' || s.beingDragged) {
       s.speed = 0;
-      if (s.mode === 'stunned' && s.draggingId !== null) this.finishLocalDrag();
+      if ((s.mode === 'stunned' || s.mode === 'knocked') && s.draggingId !== null) this.finishLocalDrag();
       return;
     }
 
@@ -428,8 +497,14 @@ export class Game {
     const wheel = this.input.consumeWheel();
     if (wheel !== 0) this.camDist = clamp(this.camDist + wheel * 0.0025, 3.4, 8);
 
+    this.handleSkillInput();
+
     this.currentInteract = this.findInteract();
     this.handleInteract(dt);
+    if (this.currentInteract.kind === 'heal' && this.input.isDown('KeyE')) {
+      s.speed = 0;
+      return;
+    }
 
     if (s.action) {
       s.speed = 0;
@@ -445,6 +520,96 @@ export class Game {
     } else if (s.mode === 'floor') {
       this.updateFloorMovement(dt);
     }
+  }
+
+  private handleSkillInput(): void {
+    if (!this.input.wasPressed('KeyQ')) return;
+    const p = this.local;
+    const s = p.state;
+    if (!p.alive) return;
+    if (s.mode !== 'water' && s.mode !== 'floor') return;
+    if (s.action || s.draggingId !== null) return;
+    if (s.skillCooldown > 0) return;
+    const def = SKILLS[s.role];
+    if (s.stamina < def.staminaCost) {
+      this.ui.toast(`体力不足：${def.name}需要 ${def.staminaCost} 体力`, 'warn');
+      return;
+    }
+    if (s.oxygen < def.oxygenCost) {
+      this.ui.toast(`氧气不足：${def.name}需要 ${def.oxygenCost} 氧气`, 'warn');
+      return;
+    }
+    if (!this.executeSkill(def, p)) return;
+    s.stamina = clamp(s.stamina - def.staminaCost, 0, PLAYER.maxStamina);
+    s.oxygen = clamp(s.oxygen - def.oxygenCost, 0, PLAYER.maxOxygen);
+    s.skillCooldown = def.cooldown;
+  }
+
+  private executeSkill(def: SkillDef, p: Player): boolean {
+    const s = p.state;
+    switch (def.id) {
+      case 'breathDash': {
+        s.skillActiveTimer = def.duration;
+        this.ui.toast(`闭气冲刺！氧气 -${def.oxygenCost}，体力 -${def.staminaCost}`, 'info');
+        return true;
+      }
+      case 'quickLid': {
+        let best = -1;
+        let bestD = 3.4;
+        for (const lid of this.room.lids) {
+          const d = dist2D(s.position.x, s.position.z, lid.center.x, lid.center.z);
+          if (d < bestD) {
+            bestD = d;
+            best = lid.index;
+          }
+        }
+        if (best < 0) {
+          this.ui.toast('附近没有可操作的洞盖', 'warn');
+          return false;
+        }
+        this.toggleLid(best, p);
+        this.ui.toast('应急开合：已切换附近洞盖', 'success');
+        return true;
+      }
+      case 'firstAid': {
+        let target: Player | null = null;
+        let bestD = 3.2;
+        for (const other of this.players) {
+          if (other === p || !other.alive || other.state.mode !== 'stunned') continue;
+          if (Math.abs(other.state.position.y - s.position.y) > 2) continue;
+          const d = dist2D(s.position.x, s.position.z, other.state.position.x, other.state.position.z);
+          if (d < bestD) {
+            bestD = d;
+            target = other;
+          }
+        }
+        if (!target) {
+          this.ui.toast('附近没有需要急救的队友', 'warn');
+          return false;
+        }
+        this.healPlayer(p, target);
+        return true;
+      }
+      case 'bait': {
+        const fx = -Math.sin(this.camYaw);
+        const fz = -Math.cos(this.camYaw);
+        let x = s.position.x + fx * 5;
+        let z = s.position.z + fz * 5;
+        const r = Math.hypot(x, z);
+        const maxR = ROOM.radius - 1;
+        if (r > maxR) {
+          x = (x / r) * maxR;
+          z = (z / r) * maxR;
+        }
+        if (!this.boss.distract(x, z, 3)) {
+          this.ui.toast('鼠王正在攻击，诱饵无法吸引它', 'warn');
+          return false;
+        }
+        this.ui.toast('投出诱饵，鼠王被吸引过去', 'success');
+        return true;
+      }
+    }
+    return false;
   }
 
   private movementInput(): { x: number; z: number } {
@@ -475,7 +640,9 @@ export class Game {
     const moving = vx !== 0 || vz !== 0 || vy !== 0;
     const boost = (this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight')) && s.stamina > 0;
     let speed = boost ? PLAYER.swimBoostSpeed : PLAYER.swimSpeed;
-    if (s.stamina <= 0) speed *= PLAYER.exhaustedSpeed;
+    speed *= ROLES[s.role].swim;
+    if (s.skillActiveTimer > 0) speed *= SKILLS[s.role].speedMult;
+    speed *= staminaSpeedFactor(s.stamina);
 
     if (moving) {
       const len = Math.hypot(vx, vy, vz) || 1;
@@ -531,7 +698,8 @@ export class Game {
     const moving = len > 0;
     const sprint = this.input.isDown('ShiftLeft') || this.input.isDown('ShiftRight');
     let speed = moving ? (sprint && s.stamina > 0 ? PLAYER.sprintSpeed : PLAYER.runSpeed) : 0;
-    if (s.stamina <= 0) speed *= PLAYER.exhaustedSpeed;
+    if (s.skillActiveTimer > 0) speed *= SKILLS[s.role].speedMult;
+    speed *= staminaSpeedFactor(s.stamina);
 
     if (moving) {
       dx /= len;
@@ -564,10 +732,11 @@ export class Game {
     if (s.action === 'eat') {
       if (t >= 1) {
         if (this.actionTable >= 0 && this.room.consumeFood(this.actionTable)) {
-          s.stamina = clamp(s.stamina + PLAYER.foodStamina, 0, PLAYER.maxStamina);
-          this.ui.toast('进食完成，体力恢复', 'success');
+          const foodMult = ROLES[s.role].food;
+          s.stamina = clamp(s.stamina + PLAYER.foodStamina * foodMult, 0, PLAYER.maxStamina);
+          this.ui.toast(`进食完成，体力恢复 +${Math.round(PLAYER.foodStamina * foodMult)}`, 'success');
           const table = this.room.tables[this.actionTable];
-          this.boss.hear(table.center.x, table.center.z, 0.7);
+          this.boss.hear(table.center.x, table.center.z, 0.7 * ROLES[s.role].noise);
         } else {
           this.ui.toast('食物已经没有了', 'warn');
         }
@@ -641,11 +810,11 @@ export class Game {
     this.actionTable = tableIndex;
     s.action = 'eat';
     s.actionTimer = 0;
-    s.actionTotal = PLAYER.eatTime;
+    s.actionTotal = PLAYER.eatTime * ROLES[s.role].eat;
     s.speed = 0;
     this.audio.eat();
     const table = this.room.tables[tableIndex];
-    this.boss.hear(table.center.x, table.center.z, 0.6);
+    this.boss.hear(table.center.x, table.center.z, 0.6 * ROLES[s.role].noise);
   }
 
   // ------------------------------------------------------------------ 交互
@@ -682,13 +851,22 @@ export class Game {
           id: bestLid,
           label: `长按 E ${lid.open ? '关闭' : '开启'} ${(bestLid + 1).toString().padStart(2, '0')} 号洞盖`,
           hold: true,
-          progress: this.switchLockIndex === bestLid ? this.switchHold / SWITCH_HOLD : 0,
+          progress: this.switchLockIndex === bestLid ? this.switchHold / this.switchHoldTime() : 0,
         };
       }
 
-      // 水下拖拽
+      // 水下救治 / 拖拽
       const victim = this.findStunnedNearby(2.6, true);
       if (victim) {
+        if (s.role === 'doctor') {
+          return {
+            kind: 'heal',
+            id: victim.state.id,
+            label: `长按 E 救治 ${victim.state.name} · 按住 E 并移动可拖拽`,
+            hold: true,
+            progress: this.healTargetId === victim.state.id ? this.healHold / PLAYER.healTime : 0,
+          };
+        }
         return { kind: 'drag', id: victim.state.id, label: `长按 E 拖拽 ${victim.state.name}`, hold: true };
       }
       return none;
@@ -707,6 +885,15 @@ export class Game {
 
       const victim = this.findStunnedNearby(2.3, false);
       if (victim) {
+        if (s.role === 'doctor') {
+          return {
+            kind: 'heal',
+            id: victim.state.id,
+            label: `长按 E 救治 ${victim.state.name} · 按住 E 并移动可拖拽`,
+            hold: true,
+            progress: this.healTargetId === victim.state.id ? this.healHold / PLAYER.healTime : 0,
+          };
+        }
         return { kind: 'drag', id: victim.state.id, label: `长按 E 拖拽 ${victim.state.name}`, hold: true };
       }
 
@@ -716,7 +903,7 @@ export class Game {
           return {
             kind: 'eat',
             id: table.index,
-            label: `按 E 进食（体力 +${PLAYER.foodStamina}）`,
+            label: `按 E 进食（体力 +${Math.round(PLAYER.foodStamina * ROLES[s.role].food)}）`,
             hold: false,
           };
         }
@@ -768,10 +955,19 @@ export class Game {
     return best;
   }
 
+  private switchHoldTime(): number {
+    return 2 / ROLES[this.local.state.role].switch;
+  }
+
   private handleInteract(dt: number): void {
     const target = this.currentInteract;
     const eDown = this.input.isDown('KeyE');
     const ePressed = this.input.wasPressed('KeyE');
+
+    if (target.kind !== 'heal') {
+      this.healHold = 0;
+      this.healTargetId = -1;
+    }
 
     if (target.kind === 'switch') {
       if (eDown) {
@@ -783,7 +979,7 @@ export class Game {
         if (Math.floor(this.switchHold / 0.25) !== Math.floor((this.switchHold - dt) / 0.25)) {
           this.audio.switchRatchet();
         }
-        if (this.switchHold >= SWITCH_HOLD) {
+        if (this.switchHold >= this.switchHoldTime()) {
           const lid = this.room.lids[target.id];
           this.toggleLid(target.id, this.local);
           this.ui.toast(
@@ -802,7 +998,7 @@ export class Game {
 
     if (target.kind === 'winch') {
       if (eDown) {
-        const done = this.addWinch(target.id, dt);
+        const done = this.addWinch(target.id, dt, this.local);
         if (done) {
           this.credit(this.local, 'winch', SCORE.winchContribution);
           this.audio.lidSwitch();
@@ -811,16 +1007,38 @@ export class Game {
       return;
     }
 
+    if (target.kind === 'heal') {
+      if (ePressed) {
+        const move = this.movementInput();
+        if (Math.hypot(move.x, move.z) > 0.1) {
+          const victim = this.players.find((p) => p.state.id === target.id);
+          if (victim) this.startLocalDrag(victim);
+          return;
+        }
+      }
+      if (eDown) {
+        if (this.healTargetId !== target.id) {
+          this.healTargetId = target.id;
+          this.healHold = 0;
+        }
+        this.healHold += dt;
+        if (this.healHold >= PLAYER.healTime) {
+          const victim = this.players.find((p) => p.state.id === target.id);
+          if (victim) this.healPlayer(this.local, victim);
+          this.healHold = 0;
+          this.healTargetId = -1;
+        }
+      } else {
+        this.healHold = 0;
+        this.healTargetId = -1;
+      }
+      return;
+    }
+
     if (target.kind === 'drag') {
       if (eDown && ePressed) {
         const victim = this.players.find((p) => p.state.id === target.id);
-        if (victim && victim.state.mode === 'stunned') {
-          this.local.state.draggingId = victim.state.id;
-          victim.state.beingDragged = true;
-          this.dragDistance = 0;
-          this.dragDir = { x: 0, z: 1 };
-          this.ui.toast(`拖拽 ${victim.state.name} 中，松开 E 放下`, 'info');
-        }
+        if (victim && victim.state.mode === 'stunned') this.startLocalDrag(victim);
       }
       return;
     }
@@ -838,6 +1056,14 @@ export class Game {
     if (target.kind === 'drop') {
       if (ePressed) this.startLocalDrop(target.id);
     }
+  }
+
+  private startLocalDrag(victim: Player): void {
+    this.local.state.draggingId = victim.state.id;
+    victim.state.beingDragged = true;
+    this.dragDistance = 0;
+    this.dragDir = { x: 0, z: 1 };
+    this.ui.toast(`拖拽 ${victim.state.name} 中，松开 E 放下`, 'info');
   }
 
   private updateLocalDrag(dt: number): void {
@@ -898,16 +1124,49 @@ export class Game {
     this.dragDistance = 0;
   }
 
+  private healPlayer(doctor: Player, victim: Player): void {
+    if (!victim.alive || victim.state.mode !== 'stunned') return;
+    const s = victim.state;
+    for (const other of this.players) {
+      if (other.state.draggingId === s.id) other.state.draggingId = null;
+    }
+    s.beingDragged = false;
+    s.mode = s.position.y < ROOM.waterY - 0.4 ? 'water' : 'floor';
+    s.stunTimer = 0;
+    s.action = null;
+    s.channelTarget = null;
+    s.speed = 0;
+    s.score.rescued += 1;
+    this.credit(doctor, 'rescues', SCORE.heal);
+    this.audio.rescued();
+    this.ui.toast(`${doctor.state.name} 救治了 ${s.name}，${s.name} 恢复行动`, 'success');
+  }
+
   // ------------------------------------------------------------------ 全局规则
   private updateStunTimers(dt: number): void {
     for (const p of this.players) {
       const s = p.state;
-      if (s.mode !== 'stunned' || !p.alive) continue;
-      s.stunTimer -= dt;
-      if (s.stunTimer <= 0) {
-        s.mode = s.position.y < ROOM.waterY - 0.3 ? 'water' : 'floor';
-        s.stunTimer = 0;
-        if (p === this.local) this.ui.toast('你恢复了行动', 'success');
+      if (!p.alive) continue;
+      if (s.mode === 'stunned') {
+        s.stunTimer -= dt;
+        if (s.stunTimer <= 0) {
+          s.stunTimer = 0;
+          this.eliminatePlayer(p, 'stun');
+          if (p !== this.local) {
+            this.ui.toast(
+              `${s.name} 被击晕超过 ${this.difficulty.stunTime} 秒未获救治，已淘汰`,
+              'danger'
+            );
+          }
+        }
+      } else if (s.mode === 'knocked') {
+        // 冲撞击倒：短暂僵直后自行起身，不会淘汰
+        s.stunTimer -= dt;
+        if (s.stunTimer <= 0) {
+          s.stunTimer = 0;
+          s.mode = s.position.y < ROOM.waterY - 0.4 ? 'water' : 'floor';
+          s.speed = 0;
+        }
       }
     }
   }
@@ -915,6 +1174,8 @@ export class Game {
   private updateVitals(dt: number): void {
     for (const p of this.players) {
       const s = p.state;
+      s.skillCooldown = Math.max(0, s.skillCooldown - dt);
+      s.skillActiveTimer = Math.max(0, s.skillActiveTimer - dt);
       if (!p.alive) continue;
       const lid = this.room.nearestOpenLid(s.position.x, s.position.z, 2.35);
       const atSurface = s.mode === 'water' && s.position.y > ROOM.waterY - 1.0 && lid !== null;
@@ -941,8 +1202,16 @@ export class Game {
       }
     }
     player.eliminate(reason);
+    this.noDeathTime = 0;
+    if (reason === 'stun') this.audio.bossLaugh();
     if (player === this.local) {
-      this.ui.toast(reason === 'drown' ? '氧气耗尽，你被淘汰' : '你被鱼钩挂尾淘汰，进入观战', 'danger');
+      const message =
+        reason === 'drown'
+          ? '氧气耗尽，你被淘汰'
+          : `你被击晕超过 ${this.difficulty.stunTime} 秒未获救治，已淘汰`;
+      this.ui.toast(message, 'danger');
+      // 死亡瞬间从水下视角切出时，恢复一个正常俯视角度，避免仍卡在水下高度
+      this.camPitch = Math.max(this.camPitch, 0.18);
       this.startSpectate();
     }
   }
@@ -1002,10 +1271,11 @@ export class Game {
     }
   }
 
-  private addWinch(index: number, amount: number): boolean {
+  private addWinch(index: number, amount: number, actor?: Player): boolean {
     const winch = this.room.winches[index];
     if (!winch || winch.active) return false;
-    winch.progress = clamp(winch.progress + amount / ROUND.winchHold, 0, 1);
+    const roleMult = actor ? ROLES[actor.state.role].winch : 1;
+    winch.progress = clamp(winch.progress + (amount * roleMult) / ROUND.winchHold, 0, 1);
     this.boss.hear(winch.center.x, winch.center.z, 0.6);
     if (winch.progress >= 1) {
       winch.active = true;
@@ -1044,36 +1314,54 @@ export class Game {
     if (this.spectateId >= 0) {
       const target = this.players.find((p) => p.state.id === this.spectateId)!;
       this.ui.setSpectate(target.state.name);
+      if (target.state.position.y > ROOM.waterY + 0.1) this.camPitch = Math.max(this.camPitch, 0.18);
     } else {
       this.ui.setSpectate('鼠王');
     }
+    // 首次进入观战时直接对准目标高度，避免相机仍停在水下
+    this.spectateSnap = true;
+  }
+
+  private switchSpectate(dir: number): void {
+    const alive = this.players.filter((p) => p.alive);
+    if (alive.length <= 1) return;
+    const idx = alive.findIndex((p) => p.state.id === this.spectateId);
+    const next = alive[(idx + dir + alive.length) % alive.length];
+    if (!next || next.state.id === this.spectateId) return;
+    this.spectateId = next.state.id;
+    this.ui.setSpectate(next.state.name);
+    // 目标在地板上时抬高到正常俯视角，避免沿用上一目标的低角度/水下视角
+    if (next.state.position.y > ROOM.waterY + 0.1) this.camPitch = Math.max(this.camPitch, 0.18);
+    // 切换目标后让相机立即跳到新目标，避免看起来没有反应
+    this.spectateSnap = true;
+  }
+
+  private spectateDirection(): number {
+    const left = this.input.wasPressed('ArrowLeft') || this.input.wasPressed('KeyA');
+    const right = this.input.wasPressed('ArrowRight') || this.input.wasPressed('KeyD');
+    if (left === right) return 0;
+    return right ? 1 : -1;
   }
 
   private updateCamera(dt: number): void {
     let target: { x: number; y: number; z: number };
     let distance = this.camDist;
+    let spectatingFloor = false;
 
     if (this.local.alive) {
-      target = { x: this.local.state.position.x, y: this.local.state.position.y + 1.5, z: this.local.state.position.z };
+      target = { x: this.local.state.position.x, y: this.local.state.position.y + 1.15, z: this.local.state.position.z };
       if (this.ui) this.ui.setSpectate(null);
     } else {
       if (this.spectateId < 0 || !this.players.find((p) => p.state.id === this.spectateId && p.alive)) {
         this.startSpectate();
       }
+      const dir = this.spectateDirection();
+      if (dir !== 0) this.switchSpectate(dir);
       const sp = this.players.find((p) => p.state.id === this.spectateId && p.alive);
       if (sp) {
-        if (this.input.wasPressed('ArrowLeft') || this.input.wasPressed('ArrowRight')) {
-          const alive = this.players.filter((p) => p.alive);
-          if (alive.length > 0) {
-            const idx = alive.findIndex((p) => p.state.id === this.spectateId);
-            const dir = this.input.wasPressed('ArrowRight') ? 1 : -1;
-            const next = alive[(idx + dir + alive.length) % alive.length];
-            this.spectateId = next.state.id;
-            this.ui.setSpectate(next.state.name);
-          }
-        }
-        target = { x: sp.state.position.x, y: sp.state.position.y + 1.4, z: sp.state.position.z };
+        target = { x: sp.state.position.x, y: sp.state.position.y + 1.05, z: sp.state.position.z };
         distance = 6.2;
+        spectatingFloor = sp.state.position.y > ROOM.waterY + 0.1;
       } else {
         target = { x: this.boss.position.x, y: 3.0, z: this.boss.position.z };
         distance = 9;
@@ -1100,8 +1388,15 @@ export class Game {
       desired.z = (desired.z / r) * maxR;
     }
     desired.y = clamp(desired.y, ROOM.bottomY + 0.7, ROOM.ceilingY - 0.4);
+    // 观战地板上的玩家时，即使镜头俯角很低也不能沉到水面以下
+    if (spectatingFloor) desired.y = Math.max(desired.y, ROOM.waterY + 1.6);
 
-    this.camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
+    if (this.spectateSnap) {
+      this.camera.position.copy(desired);
+      this.spectateSnap = false;
+    } else {
+      this.camera.position.lerp(desired, 1 - Math.exp(-10 * dt));
+    }
 
     if (this.shake > 0.001) {
       this.shake = Math.max(0, this.shake - dt * 1.6);
@@ -1124,18 +1419,25 @@ export class Game {
   private updateHud(dt: number): void {
     const s = this.local.state;
     this.ui.updateVitals(s.oxygen, s.stamina);
+    const skill = SKILLS[s.role];
+    this.ui.updateSkill(skill.name, s.skillCooldown, s.skillActiveTimer > 0, skill.desc);
     const ratio = clamp(this.elapsed / this.roundDuration, 0, 1);
     const timerText = this.timeLeft > 0 ? formatTime(this.timeLeft) : formatTime(Math.max(0, this.extractionWindow));
     this.ui.updateTimer(timerText, PHASE_NAMES[this.phase], ratio);
     this.ui.updateTeam(this.players, 0);
 
-    const dangerStates = ['甩钩蓄力', '举锤', '甩钩'];
-    this.ui.updateBossState(this.boss.currentStateLabel, dangerStates.includes(this.boss.currentStateLabel));
+    const dangerStates = ['甩钩蓄力', '举锤', '甩钩', '野蛮冲撞蓄力', '野蛮冲撞'];
+    const bossLabel = `${this.boss.enraged ? '暴怒 · ' : ''}${this.boss.currentStateLabel}`;
+    this.ui.updateBossState(bossLabel, dangerStates.includes(this.boss.currentStateLabel));
 
     if (!this.local.alive) {
       this.ui.setPrompt(null);
+    } else if (s.mode === 'hooked') {
+      this.ui.setPrompt('你被鱼钩勾住，正被拖向鼠王！', null);
+    } else if (s.mode === 'knocked') {
+      this.ui.setPrompt(`你被鼠王撞倒，${Math.max(1, Math.ceil(s.stunTimer))} 秒后恢复`);
     } else if (s.mode === 'stunned') {
-      this.ui.setPrompt(`你被击晕了，${Math.ceil(s.stunTimer)} 秒后恢复 · 等待队友拖救`);
+      this.ui.setPrompt(`你被击晕了，${Math.ceil(s.stunTimer)} 秒内未被医生救治将死亡`);
     } else if (s.action === 'eat') {
       this.ui.setPrompt('进食中…', s.actionTimer / s.actionTotal);
     } else if (s.draggingId !== null) {
@@ -1174,6 +1476,7 @@ export class Game {
     if (this.ended) return;
     this.ended = true;
     this.roundActive = false;
+    this.audio.hookReelStop();
     this.ui.setExtraction(null);
     this.ui.setSpectate(null);
     this.ui.setPrompt(null);
@@ -1187,7 +1490,7 @@ export class Game {
         let status = '存活未撤离';
         if (st.mode === 'extracted') status = '撤离成功';
         else if (st.mode === 'eliminated') {
-          status = st.elimination === 'drown' ? '溺水淘汰' : '挂尾淘汰';
+          status = st.elimination === 'drown' ? '溺水淘汰' : '击晕死亡';
         } else if (this.gateOpen) status = '未撤离';
         return {
           name: st.name,

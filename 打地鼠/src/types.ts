@@ -1,8 +1,19 @@
-import type { PhaseIndex } from './config';
+import type { PhaseIndex, RoleId } from './config';
 
-export type PlayerMode = 'water' | 'floor' | 'climb' | 'drop' | 'stunned' | 'eliminated' | 'extracted';
+export type PlayerMode =
+  | 'water'
+  | 'floor'
+  | 'climb'
+  | 'drop'
+  | 'stunned'
+  /** 被野蛮冲撞撞倒，短暂倒地僵直 */
+  | 'knocked'
+  /** 被鱼钩勾住，正被拖向鼠王 */
+  | 'hooked'
+  | 'eliminated'
+  | 'extracted';
 
-export type EliminationReason = 'drown' | 'hook' | 'stun-hook' | null;
+export type EliminationReason = 'drown' | 'stun' | null;
 
 export interface ScoreRecord {
   survivalTime: number;
@@ -20,6 +31,7 @@ export interface PlayerState {
   id: number;
   name: string;
   isBot: boolean;
+  role: RoleId;
   color: number;
   position: { x: number; y: number; z: number };
   yaw: number;
@@ -46,6 +58,10 @@ export interface PlayerState {
   atSurface: boolean;
   /** 移动速度（用于动画） */
   speed: number;
+  /** 主动技能剩余冷却 */
+  skillCooldown: number;
+  /** 主动技能持续效果剩余时间 */
+  skillActiveTimer: number;
 }
 
 export interface HookState {
@@ -107,6 +123,7 @@ export type InteractKind =
   | 'drop'
   | 'eat'
   | 'drag'
+  | 'heal'
   | 'winch'
   | 'extract'
   | null;
