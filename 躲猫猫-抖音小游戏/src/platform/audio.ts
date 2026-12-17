@@ -31,9 +31,29 @@ export function createAudioContext(): AudioContext | null {
     console.warn('[音频] 创建 WebAudio 上下文失败', err);
     cachedCtx = null;
   }
+  // 真机上的 WebAudio 实现可能不完整（如缺少 createBiquadFilter），
+  // 不满足完整合成能力时直接退回 InnerAudioContext 播放本地录音，避免启动崩溃
+  if (cachedCtx && !hasFullWebAudio(cachedCtx)) {
+    console.warn('[音频] WebAudio 实现不完整，改用 InnerAudioContext 播放本地录音');
+    cachedCtx = null;
+  }
   audioMode = cachedCtx ? 'web-audio' : 'inner-audio';
   console.log('[音频] WebAudio 可用:', !!cachedCtx, '模式:', audioMode);
   return cachedCtx;
+}
+
+/** 检查上下文是否具备程序化音效与动态音乐所需的完整 WebAudio 能力 */
+function hasFullWebAudio(ctx: any): boolean {
+  const methods = [
+    'createGain',
+    'createOscillator',
+    'createBiquadFilter',
+    'createBuffer',
+    'createBufferSource',
+    'decodeAudioData',
+  ];
+  if (!methods.every((name) => typeof ctx?.[name] === 'function')) return false;
+  return typeof ctx.currentTime === 'number' && typeof ctx.sampleRate === 'number' && !!ctx.destination;
 }
 
 export function getAudioMode(): string {

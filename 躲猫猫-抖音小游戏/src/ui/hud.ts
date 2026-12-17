@@ -401,12 +401,12 @@ export class HUD implements TouchHandler {
     strokeRoundRect(ctx, x, y, width, height, 12, ready ? 'rgba(255,220,120,0.65)' : COLORS.panelBorder, 1);
 
     const ratio = Math.max(0, Math.min(1, (this.stats.diameter - d0) / Math.max(0.01, target - d0)));
-    drawText(ctx, ready ? '可撞晕·猫会躲避' : '成长目标', x + 12, y + 14, {
+    drawText(ctx, ready ? '可撞晕·猫躲避' : '成长目标', x + 12, y + 14, {
       size: 11,
       weight: ready ? '700' : 'normal',
       color: ready ? '#ffe6a3' : 'rgba(255,255,255,0.6)',
     });
-    drawText(ctx, ready ? `${target.toFixed(2)} m` : `${this.stats.diameter.toFixed(2)}/${target.toFixed(2)}`, x + width - 12, y + 14, {
+    drawText(ctx, ready ? `${target.toFixed(2)}m` : `${this.stats.diameter.toFixed(2)}/${target.toFixed(2)}`, x + width - 12, y + 14, {
       size: 10,
       align: 'right',
       color: ready ? '#ffe6a3' : 'rgba(255,255,255,0.7)',
@@ -479,8 +479,12 @@ export class HUD implements TouchHandler {
     const headerH = 14;
     const inner = rw - pad * 2;
     const h = pad + headerH + inner + pad;
-    const x = w - Math.max(10, viewport.safeRight + 10) - rw;
+    let x = w - Math.max(10, viewport.safeRight + 10) - rw;
     const y = this.panelY();
+    // 横屏右上角胶囊按钮会压在雷达上，若纵向重叠则把雷达向左让开
+    if (viewport.menuLeft > 0 && y < viewport.menuBottom + 6 && y + h > viewport.menuTop - 6) {
+      x = Math.min(x, viewport.menuLeft - 8 - rw);
+    }
     this.radarRect = { x, y, w: rw, h };
 
     fillRoundRect(ctx, x, y, rw, h, 10, COLORS.panel);
@@ -584,10 +588,10 @@ export class HUD implements TouchHandler {
     if (this.cats.length === 0) return;
     const landscape = this.isLandscape();
     const chipW = landscape ? 108 : 112;
-    const gap = landscape ? 4 : 5;
+    const gap = landscape ? 3 : 5;
     const chipH = landscape ? 22 : 24;
     const x = w - Math.max(10, viewport.safeRight + 10) - chipW;
-    const startY = this.radarRect.h > 0 ? this.radarRect.y + this.radarRect.h + 4 : this.panelY();
+    const startY = this.radarRect.h > 0 ? this.radarRect.y + this.radarRect.h + 3 : this.panelY();
     this.cats.forEach((cat, i) => {
       const y = startY + i * (chipH + gap);
       let bg = 'rgba(255,255,255,0.06)';
@@ -672,16 +676,20 @@ export class HUD implements TouchHandler {
 
   private drawWindTarget(ctx: CanvasRenderingContext2D, w: number, h: number) {
     if (!this.windTarget) return;
+    const landscape = this.isLandscape();
     const buttons = this.skillButtons(w, h);
-    const topY = buttons.tighten.cy - buttons.tighten.r - 16;
-    const maxW = Math.min(w * 0.72, 320);
+    const topY = landscape
+      ? h - Math.max(16, viewport.safeBottom + 10) - 42
+      : buttons.tighten.cy - buttons.tighten.r - 16;
+    const maxW = landscape ? Math.min(w * 0.5, 320) : Math.min(w * 0.72, 320);
     const font = `12px ${FONT_FAMILY}`;
     const text = clipText(ctx, this.windTarget, maxW - 24, font);
     ctx.font = font;
     const tw = ctx.measureText(text).width;
     const pillW = Math.min(maxW, tw + 24);
-    const right = w - Math.max(14, viewport.safeRight + 10);
-    const x = right - pillW;
+    const x = landscape
+      ? w / 2 - pillW / 2
+      : w - Math.max(14, viewport.safeRight + 10) - pillW;
     fillRoundRect(ctx, x, topY - 12, pillW, 24, 12, 'rgba(12, 12, 16, 0.74)');
     strokeRoundRect(ctx, x, topY - 12, pillW, 24, 12, 'rgba(255, 210, 100, 0.55)', 1);
     drawText(ctx, text, x + pillW / 2, topY + 0.5, { size: 12, align: 'center', color: '#ffe6a3' });

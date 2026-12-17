@@ -10,6 +10,14 @@ export interface ViewportInfo {
   safeBottom: number;
   safeLeft: number;
   safeRight: number;
+  /** 右上角原生胶囊按钮边界（CSS 像素），读取不到时为 0 */
+  menuLeft: number;
+  menuTop: number;
+  menuBottom: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
 }
 
 function readViewport(): ViewportInfo {
@@ -20,12 +28,65 @@ function readViewport(): ViewportInfo {
       const width = info.windowWidth || info.screenWidth || 375;
       const height = info.windowHeight || info.screenHeight || 667;
       const dpr = Math.min(Math.max(info.pixelRatio || 1, 1), 2);
+      const landscape = width > height;
       const safe = info.safeArea;
-      const safeTop = safe ? Math.max(0, safe.top) : 0;
-      const safeBottom = safe ? Math.max(0, height - safe.bottom) : 0;
-      const safeLeft = safe ? Math.max(0, safe.left) : 0;
-      const safeRight = safe ? Math.max(0, width - safe.right) : 0;
-      return { width, height, dpr, safeTop, safeBottom, safeLeft, safeRight };
+      let safeTop = 0;
+      let safeBottom = 0;
+      let safeLeft = 0;
+      let safeRight = 0;
+
+      if (safe) {
+        const rawW = Number.isFinite(safe.width)
+          ? safe.width
+          : Math.max(0, (safe.right ?? 0) - (safe.left ?? 0));
+        const rawH = Number.isFinite(safe.height)
+          ? safe.height
+          : Math.max(0, (safe.bottom ?? 0) - (safe.top ?? 0));
+        // 部分机型横屏时 windowWidth/windowHeight 已是横屏尺寸，但 safeArea 仍返回竖屏坐标系
+        const portraitCoordsInLandscape =
+          landscape &&
+          rawW > 0 &&
+          rawH > rawW &&
+          Number.isFinite(safe.bottom) &&
+          safe.bottom > height + 8;
+
+        if (portraitCoordsInLandscape) {
+          // 竖屏坐标里 top 对应刘海/挖孔所在的长边，bottom 对应竖屏高度
+          const sideInset = clamp(safe.top ?? 0, 0, 64);
+          const refHeight = Math.max(safe.bottom ?? 0, rawW);
+          const homeInset = Math.max(0, refHeight - (safe.bottom ?? refHeight));
+          safeLeft = sideInset;
+          safeRight = sideInset;
+          safeTop = 0;
+          // 横屏底部 Home 指示条约 20px；从竖屏 Home 高度换算并限制在合理范围
+          safeBottom = homeInset > 0 ? clamp(homeInset * 0.65, 16, 24) : 16;
+        } else {
+          const maxSide = Math.max(0, width * 0.25);
+          const maxVertical = Math.max(0, height * 0.25);
+          safeLeft = clamp(safe.left ?? 0, 0, maxSide);
+          safeRight = clamp(width - (safe.right ?? width), 0, maxSide);
+          safeTop = clamp(safe.top ?? 0, 0, maxVertical);
+          safeBottom = clamp(height - (safe.bottom ?? height), 0, maxVertical);
+        }
+      }
+
+      let menuLeft = 0;
+      let menuTop = 0;
+      let menuBottom = 0;
+      if (landscape && ttApi?.getMenuButtonBoundingClientRect) {
+        try {
+          const menu = ttApi.getMenuButtonBoundingClientRect();
+          if (menu && menu.width > 0 && menu.left > width * 0.5 && menu.left < width) {
+            menuLeft = menu.left;
+            menuTop = menu.top ?? 0;
+            menuBottom = menu.bottom ?? menuTop + (menu.height ?? 0);
+          }
+        } catch {
+          // 忽略胶囊读取失败
+        }
+      }
+
+      return { width, height, dpr, safeTop, safeBottom, safeLeft, safeRight, menuLeft, menuTop, menuBottom };
     } catch {
       // 回退默认尺寸
     }
@@ -40,9 +101,23 @@ function readViewport(): ViewportInfo {
       safeBottom: 0,
       safeLeft: 0,
       safeRight: 0,
+      menuLeft: 0,
+      menuTop: 0,
+      menuBottom: 0,
     };
   }
-  return { width: 375, height: 667, dpr: 2, safeTop: 0, safeBottom: 0, safeLeft: 0, safeRight: 0 };
+  return {
+    width: 375,
+    height: 667,
+    dpr: 2,
+    safeTop: 0,
+    safeBottom: 0,
+    safeLeft: 0,
+    safeRight: 0,
+    menuLeft: 0,
+    menuTop: 0,
+    menuBottom: 0,
+  };
 }
 
 export const viewport: ViewportInfo = readViewport();
@@ -60,6 +135,9 @@ export function refreshViewport() {
   viewport.safeBottom = next.safeBottom;
   viewport.safeLeft = next.safeLeft;
   viewport.safeRight = next.safeRight;
+  viewport.menuLeft = next.menuLeft;
+  viewport.menuTop = next.menuTop;
+  viewport.menuBottom = next.menuBottom;
   resizeMainCanvas();
   for (const cb of resizeListeners) cb();
 }
