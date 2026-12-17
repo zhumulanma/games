@@ -19,6 +19,7 @@
         <div class="row"><span class="k">直径</span><span class="v" id="d-diameter">0.30 m</span></div>
         <div class="row"><span class="k">毛线</span><span class="v" id="d-yarn">6.0 m</span></div>
         <div class="row"><span class="k">条数</span><span class="v" id="d-strands">1 根</span></div>
+        <div class="row"><span class="k">末根</span><span class="v" id="d-last">1.0 m</span></div>
         <div class="row"><span class="k">速度</span><span class="v" id="d-speed">0.00 m/s</span></div>
         <div class="row"><span class="k">FPS</span><span class="v" id="d-fps">--</span></div>
       </div>
@@ -30,14 +31,16 @@
 
       <div id="joy-base"><div id="joy-knob"></div></div>
 
+      <div id="wind-target" class="hidden"></div>
+
       <div id="skills">
         <div class="skill" data-skill="tighten"><b>缩紧</b><small></small></div>
+        <div class="skill" data-skill="relax" title="缠绕挂点后按住：放长绳距，慢慢拉开与挂点的距离"><b>放松</b><small></small></div>
         <div class="skill" data-skill="wind"><b>缠绕</b><small></small></div>
-        <div class="skill" data-skill="cut" title="露出线头或被猫抓住时可用：被其他玩家缠绕时断开连线，否则丢出线团诱饵（被猫抓住时丢诱饵不会吸引猫）"><b>断开</b><small></small></div>
-        <div class="skill" data-skill="trap" title="在脚下布下绊线，猫踩中会被缠住约 1.8 秒（消耗 1 m 毛线，适合提前布置逃跑路线）"><b>绊线</b><small></small></div>
+        <div class="skill" data-skill="cut" title="露出线头、缠绕玩家或挂点中可用：丢掉队列最后一条毛线并缩小直径，同时解除缠绕/挂点连接"><b>断开</b><small></small></div>
       </div>
 
-      <div id="hint">左半屏移动 · 右半屏视角 · 「断开」需露出线头（或被猫抓住）· 「绊线」缠住路过的猫</div>
+      <div id="hint">左半屏移动 · 右半屏视角 · 「缠绕」可吸毛线、缠人、勾挂点 · 挂点后按住「缩紧」收线、「放松」放线</div>
 
       <div id="endcard" class="hidden">
         <h2 id="end-title"></h2>

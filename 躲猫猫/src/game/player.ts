@@ -3,25 +3,26 @@ import RAPIER from '@dimforge/rapier3d-compat';
 import { Ball } from '../player/ball';
 import { CONFIG } from '../config';
 
-export type SkillType = 'tighten' | 'wind' | 'cut';
+export type SkillType = 'tighten' | 'relax' | 'wind' | 'cut';
 
 export interface PlayerInput {
   wish: THREE.Vector3;
   tighten: boolean;
+  relax: boolean;
   wind: boolean;
   cut: boolean;
-  /** 甩线：原地布绊线 */
-  trap: boolean;
 }
 
 export const SKILL_CAST: Record<SkillType, number> = {
   tighten: CONFIG.skills.tighten.cast,
+  relax: CONFIG.skills.relax.cast,
   wind: CONFIG.skills.wind.cast,
   cut: CONFIG.skills.cut.cast,
 };
 
 export const SKILL_CD: Record<SkillType, number> = {
   tighten: CONFIG.skills.tighten.cd,
+  relax: CONFIG.skills.relax.cd,
   wind: CONFIG.skills.wind.cd,
   cut: CONFIG.skills.cut.cd,
 };
@@ -43,23 +44,21 @@ export class Player {
   eliminated = false;
 
   casting: { type: SkillType; t: number } | null = null;
-  cds: Record<SkillType, number> = { tighten: 0, wind: 0, cut: 0 };
-  /** 正在被谁缠绕 */
-  woundBy: Player | null = null;
+  cds: Record<SkillType, number> = { tighten: 0, relax: 0, wind: 0, cut: 0 };
+  /** 正在与谁缠绕（对称关系） */
+  entangledWith: Player | null = null;
+  /** 当前连接的挂点 */
+  anchorId: number | null = null;
+  /** 当前挂点绳长（由缩紧收线缩短） */
+  anchorRope = 0;
   /** 露出线头的随机判定冷却 */
   exposeCd = 0;
   /** 被其他玩家撞击抢线的冷却 */
   bumpCd = 0;
-  /** 甩线（诱饵/绊线）冷却 */
-  teaseCd = 0;
-  /** 上一帧甩线输入，用于点击沿 */
-  lastTrap = false;
-  /** 上一帧「断开」输入（未被缠住时会丢诱饵） */
-  lastCut = false;
   /** 被卡在夹缝里的持续时间 */
   stuckT = 0;
   /** 上一帧技能输入，用于点击沿和距离提示 */
-  lastHeld: Record<SkillType, boolean> = { tighten: false, wind: false, cut: false };
+  lastHeld: Record<SkillType, boolean> = { tighten: false, relax: false, wind: false, cut: false };
 
   constructor(
     world: RAPIER.World,
@@ -91,9 +90,9 @@ export class Player {
     return !this.eliminated && !this.held && this.stun <= 0;
   }
 
-  /** 「断开」是否可用：只有露出线头或被猫抓住时可用 */
+  /** 「断开」是否可用：线头露出、缠绕中或挂点中 */
   get canUseCut(): boolean {
-    return this.alive && (this.exposed || this.held);
+    return this.alive && (this.exposed || this.entangledWith !== null || this.anchorId !== null);
   }
 
   setExposed(v: boolean) {
@@ -107,7 +106,9 @@ export class Player {
     this.eliminated = true;
     this.held = false;
     this.casting = null;
-    this.woundBy = null;
+    this.entangledWith = null;
+    this.anchorId = null;
+    this.anchorRope = 0;
     this.exposed = false;
     this.ball.destroy();
   }

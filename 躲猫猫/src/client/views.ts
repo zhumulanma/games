@@ -83,6 +83,7 @@ export class CatView {
   private playFxIndex = 0;
   private readonly playFxAt = [0.08, 0.86, 1.78];
   private pounceDashFx = false;
+  private wasAirborne = false;
 
   constructor(scene: THREE.Scene) {
     this.group.add(this.model.group);
@@ -141,6 +142,11 @@ export class CatView {
       }
     }
 
+    const airborne = !!cat.airborne;
+    if (airborne && !this.wasAirborne) sfx.catJump();
+    if (!airborne && this.wasAirborne) catVoice.landing();
+    this.wasAirborne = airborne;
+
     this.group.position.set(cat.x, cat.y, cat.z);
     this.group.rotation.y = cat.yaw;
     this.model.update(dt, {
@@ -148,6 +154,7 @@ export class CatView {
       pouncePhase: state === 'POUNCE' ? (this.stateT < CONFIG.cat.pounceWindup ? 'windup' : 'dash') : undefined,
       speed: this.speed,
       t: this.stateT,
+      airborne,
       lookAt: lookAt ?? null,
     });
   }

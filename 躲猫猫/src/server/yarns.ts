@@ -88,6 +88,15 @@ export class ServerYarns {
     }
   }
 
+  /** 在指定位置掉落一团指定长度的毛线（断开技能等使用） */
+  spawnExact(len: number, at: Vector3) {
+    if (this.items.length >= CONFIG.yarn.max || len <= 0) return;
+    const x = Math.min(CONFIG.world.width - 0.8, Math.max(0.8, at.x));
+    const z = Math.min(CONFIG.world.depth - 0.8, Math.max(0.8, at.z));
+    const y = this.room.groundHeightAt(x, z);
+    this.items.push({ id: this.nextId++, x, y, z, len });
+  }
+
   update(dt: number) {
     this.timer -= dt;
     if (this.timer <= 0) {

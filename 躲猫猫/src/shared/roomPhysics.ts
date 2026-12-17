@@ -3,6 +3,8 @@
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CONFIG } from '../config';
 import type { Vector3 } from './ballPhysics';
+import { BRIDGES, NEW_FURNITURE, RAMPS } from './sceneLayout';
+import { tierForTop, weightedPickPlatform, type StaticPlatform } from './surfaces';
 
 export interface Quaternion {
   x: number;
@@ -43,16 +45,9 @@ export class RoomPhysics {
   private readonly blocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
   /** 猫不能走的区域：家具 + 斜坡 + 拖把底座 */
   private readonly catBlocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
-  /** 可站立的家具顶面（沙发座、桌面、木箱等） */
-  private readonly platforms: {
-    x0: number;
-    z0: number;
-    x1: number;
-    z1: number;
-    top: number;
-    /** 平台底面高度，用于判断球能不能从下面钻过去 */
-    bottom: number;
-  }[] = [];
+  /** 可站立的家具顶面（沙发座、桌面、木箱、高柜、木板桥等） */
+  private readonly platforms: StaticPlatform[] = [];
+  private nextPlatformId = 1;
 
   constructor(private readonly world: RAPIER.World) {
     this.build();
@@ -64,7 +59,16 @@ export class RoomPhysics {
     return this.world.createRigidBody(desc);
   }
 
-  private box(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number, q?: Quaternion) {
+  private box(
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    q?: Quaternion,
+    opts?: { yarnAllowed?: boolean },
+  ) {
     this.world.createCollider(
       RAPIER.ColliderDesc.cuboid(sx / 2, sy / 2, sz / 2).setFriction(0.85).setRestitution(0.02),
       this.fixedBody(cx, cy, cz, q),
@@ -74,29 +78,56 @@ export class RoomPhysics {
       this.blocked.push(b);
       this.catBlocked.push(b);
     }
-    this.registerPlatform(cx, cy, cz, sx, sy, sz);
+    this.registerPlatform(cx, cy, cz, sx, sy, sz, opts);
   }
 
   /** 顶面足够大且高度可跳跃的方块，视为猫与玩家都能站的平台 */
-  private registerPlatform(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number) {
+  private registerPlatform(
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    opts?: { yarnAllowed?: boolean },
+  ) {
     const top = cy + sy / 2;
-    if (sy < 0.05 || top < 0.3 || top > 1.5) return;
+    if (sy < 0.05 || top < 0.3 || top > CONFIG.world.maxSurfaceHeight) return;
     if (Math.min(sx, sz) < 0.35) return;
     this.platforms.push({
+      id: this.nextPlatformId++,
       x0: cx - sx / 2,
       z0: cz - sz / 2,
       x1: cx + sx / 2,
       z1: cz + sz / 2,
       top,
       bottom: Math.max(0, cy - sy / 2),
+      tier: tierForTop(top),
+      yarnAllowed: opts?.yarnAllowed ?? true,
     });
   }
 
-  /** 某点脚下最近的平台顶面高度，地板为 0 */
+  /** 供猫的表面图寻路使用 */
+  getPlatforms(): readonly StaticPlatform[] {
+    return this.platforms;
+  }
+
+  /** 某点上方最高的平台顶面高度，地板为 0 */
   groundHeightAt(x: number, z: number): number {
     let h = 0;
     for (const p of this.platforms) {
       if (x >= p.x0 - 0.03 && x <= p.x1 + 0.03 && z >= p.z0 - 0.03 && z <= p.z1 + 0.03 && p.top > h) h = p.top;
+    }
+    return h;
+  }
+
+  /** 高度感知的支撑面高度：从木板桥下方经过时不会直接抬到桥面 */
+  supportHeightAt(x: number, z: number, fromY: number): number {
+    let h = 0;
+    for (const p of this.platforms) {
+      if (x < p.x0 - 0.03 || x > p.x1 + 0.03 || z < p.z0 - 0.03 || z > p.z1 + 0.03) continue;
+      if (p.top > fromY + 0.15) continue;
+      if (p.top > h) h = p.top;
     }
     return h;
   }
@@ -112,11 +143,23 @@ export class RoomPhysics {
     return h;
   }
 
-  /** 在某块家具顶面随机取一个可放置点 */
+  /** 某个高度之上最近的障碍底面（用于猫跳跃落点净空检查） */
+  overheadBottomAt(x: number, z: number, fromY: number): number {
+    let h = Infinity;
+    for (const p of this.platforms) {
+      if (x < p.x0 - 0.03 || x > p.x1 + 0.03 || z < p.z0 - 0.03 || z > p.z1 + 0.03) continue;
+      if (p.bottom > fromY + 0.05) h = Math.min(h, p.bottom);
+    }
+    return h;
+  }
+
+  /** 按平台层级加权取一个可放置毛线的点 */
   spawnPointOnPlatform(margin = 0.15): { x: number; z: number; y: number } | null {
-    if (this.platforms.length === 0) return null;
+    const pool = this.platforms.filter((p) => p.yarnAllowed && p.top >= 0.3);
+    if (pool.length === 0) return null;
     for (let tries = 0; tries < 24; tries++) {
-      const p = this.platforms[Math.floor(Math.random() * this.platforms.length)];
+      const p = weightedPickPlatform(pool, CONFIG.yarn.platformWeights);
+      if (!p) return null;
       const mx = Math.max(0, Math.min(margin, (p.x1 - p.x0) / 2 - 0.02));
       const mz = Math.max(0, Math.min(margin, (p.z1 - p.z0) / 2 - 0.02));
       const x = p.x0 + mx + Math.random() * (p.x1 - p.x0 - 2 * mx);
@@ -127,9 +170,9 @@ export class RoomPhysics {
     return null;
   }
 
-  /** 某点所在的最高平台（用于猫攀爬落点） */
-  platformAt(x: number, z: number): { x0: number; z0: number; x1: number; z1: number; top: number } | null {
-    let best: { x0: number; z0: number; x1: number; z1: number; top: number } | null = null;
+  /** 某点所在的最高平台 */
+  platformAt(x: number, z: number): StaticPlatform | null {
+    let best: StaticPlatform | null = null;
     for (const p of this.platforms) {
       if (x < p.x0 - 0.05 || x > p.x1 + 0.05 || z < p.z0 - 0.05 || z > p.z1 + 0.05) continue;
       if (!best || p.top > best.top) best = p;
@@ -179,9 +222,22 @@ export class RoomPhysics {
     return this.headroomAt(x, z) >= r * 2 + 0.03;
   }
 
-  private ramp(lowX: number, lowZ: number, dirX: number, dirZ: number, angleDeg: number, height: number, boardWidth: number) {
+  /** 斜坡：顶面与两端台面齐平，从 (lowX, lowY, lowZ) 沿 dir 方向抬升 height */
+  private ramp(
+    lowX: number,
+    lowY: number,
+    lowZ: number,
+    dirX: number,
+    dirZ: number,
+    angleDeg: number,
+    height: number,
+    boardWidth: number,
+  ) {
     const theta = (angleDeg * Math.PI) / 180;
     const len = height / Math.sin(theta);
+    const run = height / Math.tan(theta);
+    const thickness = 0.08;
+    const halfT = thickness / 2;
     const dl = Math.hypot(dirX, dirZ) || 1;
     const dx = dirX / dl;
     const dz = dirZ / dl;
@@ -189,22 +245,38 @@ export class RoomPhysics {
     const qYaw = { x: 0, y: Math.sin(yaw / 2), z: 0, w: Math.cos(yaw / 2) };
     const qTilt = { x: 0, y: 0, z: Math.sin(theta / 2), w: Math.cos(theta / 2) };
     const q = multiplyQuaternion(qYaw, qTilt);
-    const half = len / 2;
-    const cx = lowX + dx * half * Math.cos(theta);
-    const cz = lowZ + dz * half * Math.cos(theta);
-    const cy = half * Math.sin(theta) + 0.03;
+    const cx = lowX + dx * (run / 2 + Math.sin(theta) * halfT);
+    const cz = lowZ + dz * (run / 2 + Math.sin(theta) * halfT);
+    const cy = lowY + height / 2 - Math.cos(theta) * halfT;
 
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(len / 2, 0.04, boardWidth / 2).setFriction(0.95).setRestitution(0),
+      RAPIER.ColliderDesc.cuboid(len / 2, halfT, boardWidth / 2).setFriction(0.95).setRestitution(0),
       this.fixedBody(cx, cy, cz, q),
     );
 
-    // 斜坡占地对猫的寻路来说不可通行（玩家仍可滚上去）
-    const a = (len * Math.cos(theta)) / 2;
+    // 斜坡占地对猫的地面寻路来说不可通行（猫通过跳跃越过；玩家可滚上去）
+    const footX = lowX + dx * (run / 2);
+    const footZ = lowZ + dz * (run / 2);
+    const a = run / 2;
     const b = boardWidth / 2;
     const hx = Math.abs(dx) * a + Math.abs(dz) * b;
     const hz = Math.abs(dz) * a + Math.abs(dx) * b;
-    this.catBlocked.push({ x0: cx - hx, z0: cz - hz, x1: cx + hx, z1: cz + hz });
+    this.catBlocked.push({ x0: footX - hx, z0: footZ - hz, x1: footX + hx, z1: footZ + hz });
+  }
+
+  /** 新增垂直场景：与单机 Room 共用同一份布局坐标 */
+  private buildVerticalLayout() {
+    for (const f of NEW_FURNITURE) {
+      this.box(f.x, f.h / 2, f.z, f.w, f.h, f.d);
+    }
+    for (const b of BRIDGES) {
+      this.box(b.x, b.top - 0.04, b.z, b.sx, 0.08, b.sz, undefined, {
+        yarnAllowed: b.yarnAllowed,
+      });
+    }
+    for (const r of RAMPS) {
+      this.ramp(r.lowX, r.lowY, r.lowZ, r.dirX, r.dirZ, r.angleDeg, r.height, r.width);
+    }
   }
 
   private build() {
@@ -234,9 +306,10 @@ export class RoomPhysics {
     this.chair(5.6, 2.8, 1);
     this.chair(16.0, 9.8, -1);
     this.coffeeTable(9.2, 3.6);
-    this.ramp(6.76, 8.6, -1, 0, 30, 0.9, 0.9);
-    this.ramp(7.23, 11.6, 1, 0, 30, 0.79, 0.9);
+    this.ramp(6.76, 0, 8.6, -1, 0, 30, 0.9, 0.9);
+    this.ramp(7.23, 0, 11.6, 1, 0, 30, 0.79, 0.9);
     this.mop();
+    this.buildVerticalLayout();
   }
 
   private sofa(cx: number, cz: number, backZ: 1 | -1) {

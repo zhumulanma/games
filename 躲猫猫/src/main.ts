@@ -104,9 +104,9 @@ async function startSoloGame() {
   const input: PlayerInput = {
     wish: new THREE.Vector3(),
     tighten: false,
+    relax: false,
     wind: false,
     cut: false,
-    trap: false,
   };
 
   controls.onDebugKey = (key) => {
@@ -154,9 +154,9 @@ async function startSoloGame() {
     controls.update(dt);
     controls.wishDirection(input.wish);
     input.tighten = hud.skillHeld.tighten || hud.tightenClicked;
+    input.relax = hud.skillHeld.relax;
     input.wind = hud.skillHeld.wind || hud.windClicked;
     input.cut = hud.skillHeld.cut || hud.cutClicked;
-    input.trap = hud.trapHeld || hud.trapClicked;
 
     acc += dt;
     let steps = 0;
@@ -168,7 +168,7 @@ async function startSoloGame() {
     if (steps === 5) acc = 0;
     if (steps > 0) hud.clearClicks();
 
-    game.sync();
+    game.sync(dt);
 
     const human = game.human;
     if (human.alive) {
@@ -182,10 +182,19 @@ async function startSoloGame() {
 
     hud.setTimer(game.timeLeft);
     hud.setExposed(human.alive && human.exposed);
-    hud.setSkills(human.casting, human.cds, human.canUseCut);
-    hud.setTrapCd(human.teaseCd);
+    hud.setSkills(human.casting, human.cds, human.canUseCut, human.anchorId !== null);
+    hud.setWindTarget(game.windHintText);
     hud.setToasts(game.toastsView);
-    if (human.alive) hud.set(human.diameter, human.yarn, human.ball.speed, fps, human.ball.strands.length);
+    if (human.alive) {
+      hud.set(
+        human.diameter,
+        human.yarn,
+        human.ball.speed,
+        fps,
+        human.ball.strands.length,
+        human.ball.lastStrandLen,
+      );
+    }
 
     // 背景音乐紧张度：猫越近越紧凑
     const cp = game.cat.position;

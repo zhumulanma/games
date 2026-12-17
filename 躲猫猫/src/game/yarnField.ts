@@ -155,6 +155,17 @@ export class YarnField {
     }
   }
 
+  /** 在指定位置掉落一团指定长度的毛线（断开技能等使用） */
+  spawnExact(len: number, at: THREE.Vector3) {
+    if (this.items.length >= CONFIG.yarn.max || len <= 0) return;
+    const x = THREE.MathUtils.clamp(at.x, 0.8, CONFIG.world.width - 0.8);
+    const z = THREE.MathUtils.clamp(at.z, 0.8, CONFIG.world.depth - 0.8);
+    const y = this.room.groundHeightAt(x, z);
+    const group = this.makeMesh(PALETTE[Math.floor(Math.random() * PALETTE.length)], x, z, y);
+    this.scene.add(group);
+    this.items.push({ len, pos: new THREE.Vector3(x, y + 0.06, z), group });
+  }
+
   update(dt: number) {
     this.timer -= dt;
     if (this.timer <= 0) {

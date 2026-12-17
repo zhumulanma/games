@@ -1,6 +1,6 @@
 import { SKILL_CAST, type SkillType } from '../game/player';
 
-const SKILLS: SkillType[] = ['tighten', 'wind', 'cut'];
+const SKILLS: SkillType[] = ['tighten', 'relax', 'wind', 'cut'];
 
 export interface EndRow {
   name: string;
@@ -14,6 +14,7 @@ export class HUD {
   readonly joyKnob: HTMLElement;
   readonly skillHeld: Record<SkillType, boolean> = {
     tighten: false,
+    relax: false,
     wind: false,
     cut: false,
   };
@@ -21,15 +22,11 @@ export class HUD {
   windClicked = false;
   tightenClicked = false;
   cutClicked = false;
-  /** 绊线输入 */
-  trapHeld = false;
-  trapClicked = false;
-
-  private readonly trapEl: HTMLElement;
 
   private readonly elDiameter: HTMLElement;
   private readonly elYarn: HTMLElement;
   private readonly elStrands: HTMLElement;
+  private readonly elLast: HTMLElement;
   private readonly elSpeed: HTMLElement;
   private readonly elFps: HTMLElement;
   private readonly elTimer: HTMLElement;
@@ -38,10 +35,12 @@ export class HUD {
   private readonly elEndcard: HTMLElement;
   private readonly elEndTitle: HTMLElement;
   private readonly elEndList: HTMLElement;
+  private readonly elWindTarget: HTMLElement;
   private readonly skillEls = {} as Record<SkillType, HTMLElement>;
 
   private lastStat = 0;
   private lastToastKey = '';
+  private lastWindTarget = '';
 
   constructor() {
     this.joyBase = document.getElementById('joy-base')!;
@@ -49,6 +48,7 @@ export class HUD {
     this.elDiameter = document.getElementById('d-diameter')!;
     this.elYarn = document.getElementById('d-yarn')!;
     this.elStrands = document.getElementById('d-strands')!;
+    this.elLast = document.getElementById('d-last')!;
     this.elSpeed = document.getElementById('d-speed')!;
     this.elFps = document.getElementById('d-fps')!;
     this.elTimer = document.getElementById('timer')!;
@@ -57,15 +57,13 @@ export class HUD {
     this.elEndcard = document.getElementById('endcard')!;
     this.elEndTitle = document.getElementById('end-title')!;
     this.elEndList = document.getElementById('end-list')!;
+    this.elWindTarget = document.getElementById('wind-target')!;
 
     for (const k of SKILLS) {
       const el = document.querySelector<HTMLElement>(`.skill[data-skill="${k}"]`)!;
       this.skillEls[k] = el;
       this.bindSkill(el, k);
     }
-
-    this.trapEl = document.querySelector<HTMLElement>('.skill[data-skill="trap"]')!;
-    this.bindTrap(this.trapEl);
   }
 
   private bindSkill(el: HTMLElement, type: SkillType) {
@@ -87,37 +85,20 @@ export class HUD {
     el.addEventListener('pointerleave', release);
   }
 
-  private bindTrap(el: HTMLElement) {
-    const press = (e: PointerEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
-      this.trapHeld = true;
-      this.trapClicked = true;
-      el.setPointerCapture?.(e.pointerId);
-    };
-    const release = () => {
-      this.trapHeld = false;
-    };
-    el.addEventListener('pointerdown', press);
-    el.addEventListener('pointerup', release);
-    el.addEventListener('pointercancel', release);
-    el.addEventListener('pointerleave', release);
-  }
-
   clearClicks() {
     this.windClicked = false;
     this.tightenClicked = false;
     this.cutClicked = false;
-    this.trapClicked = false;
   }
 
-  set(diameter: number, yarn: number, speed: number, fps: number, strands: number) {
+  set(diameter: number, yarn: number, speed: number, fps: number, strands: number, lastStrand = 0) {
     const now = performance.now();
     if (now - this.lastStat < 100) return;
     this.lastStat = now;
     this.elDiameter.textContent = `${diameter.toFixed(2)} m`;
     this.elYarn.textContent = `${yarn.toFixed(1)} m`;
     this.elStrands.textContent = `${strands} 根`;
+    this.elLast.textContent = `${lastStrand.toFixed(1)} m`;
     this.elSpeed.textContent = `${speed.toFixed(2)} m/s`;
     this.elFps.textContent = `${Math.round(fps)}`;
   }
@@ -138,14 +119,19 @@ export class HUD {
     casting: { type: SkillType; t: number } | null,
     cds: Record<SkillType, number>,
     cutUsable = true,
+    anchorLinked = false,
   ) {
     for (const k of SKILLS) {
       const el = this.skillEls[k];
       const small = el.querySelector('small')!;
       const active = casting?.type === k;
       el.classList.toggle('active', !!active);
-      // 没有露出线头且未被猫抓住时，「断开」置灰不可用
-      el.classList.toggle('disabled', k === 'cut' && !cutUsable);
+      // 未露出线头且未缠绕/挂点时，「断开」置灰不可用；未挂点时「放松」不可用
+      const disabled = (k === 'cut' && !cutUsable) || (k === 'relax' && !anchorLinked);
+      el.classList.toggle('disabled', disabled);
+      // 挂点时按住「缩紧」/「放松」点亮按钮，提供触摸反馈
+      const lit = anchorLinked && (k === 'tighten' || k === 'relax') && this.skillHeld[k];
+      el.classList.toggle('pressed', lit);
 
       if (active && casting) {
         const progress = Math.min(1, casting.t / SKILL_CAST[k]);
@@ -164,17 +150,14 @@ export class HUD {
     }
   }
 
-  /** 绊线按钮的冷却显示 */
-  setTrapCd(cd: number) {
-    const small = this.trapEl.querySelector('small')!;
-    if (cd > 0) {
-      small.textContent = `${cd.toFixed(1)}s`;
-      this.trapEl.classList.add('cooling');
-    } else {
-      small.textContent = '';
-      this.trapEl.classList.remove('cooling');
-    }
-    this.trapEl.style.setProperty('--progress', '0deg');
+  /** 附近最优先可缠绕目标的交互提示；null 隐藏 */
+  setWindTarget(text: string | null) {
+    const key = text ?? '';
+    if (key === this.lastWindTarget) return;
+    this.lastWindTarget = key;
+    this.elWindTarget.textContent = text ?? '';
+    this.elWindTarget.classList.toggle('hidden', !text);
+    this.skillEls.wind.classList.toggle('target-ready', !!text);
   }
 
   setToasts(list: { text: string; life: number }[]) {

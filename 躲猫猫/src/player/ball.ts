@@ -145,6 +145,11 @@ export class Ball {
     return this._diameter;
   }
 
+  /** 队列最后一条（最外层）毛线的长度 */
+  get lastStrandLen(): number {
+    return this.strands.length > 0 ? this.strands[this.strands.length - 1] : 0;
+  }
+
   get radius(): number {
     return this._diameter / 2;
   }
@@ -298,7 +303,7 @@ export class Ball {
   }
 
   /** wish: 世界空间水平单位向量（长度 0~1） */
-  update(dt: number, wish: THREE.Vector3, scale = 1) {
+  update(dt: number, wish: THREE.Vector3, scale = 1, airControl?: number) {
     if (this.held || this.destroyed) return;
     const v = this.body.linvel();
     const grounded = this.isGrounded();
@@ -309,7 +314,8 @@ export class Ball {
       let dx = wish.x * maxS - v.x;
       let dz = wish.z * maxS - v.z;
       const d = Math.hypot(dx, dz);
-      const maxDv = CONFIG.ball.accel * (grounded ? 1 : CONFIG.ball.airControl) * dt;
+      const airFactor = airControl ?? CONFIG.ball.airControl;
+      const maxDv = CONFIG.ball.accel * (grounded ? 1 : airFactor) * dt;
       if (d > maxDv) {
         const k = maxDv / d;
         dx *= k;

@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CONFIG } from '../config';
+import { ANCHORS, type AnchorDef } from '../shared/anchors';
+import { BRIDGES, NEW_FURNITURE, RAMPS, type FurnitureDef } from '../shared/sceneLayout';
+import { tierForTop, weightedPickPlatform, type StaticPlatform } from '../shared/surfaces';
 
 export interface Knockable {
   body: RAPIER.RigidBody;
@@ -28,16 +31,9 @@ export class Room {
   private readonly blocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
   /** 猫不能走的区域：家具 + 斜坡 + 拖把底座 */
   private readonly catBlocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
-  /** 可站立的家具顶面（沙发座、桌面、木箱等） */
-  private readonly platforms: {
-    x0: number;
-    z0: number;
-    x1: number;
-    z1: number;
-    top: number;
-    /** 平台底面高度，用于判断球能不能从下面钻过去 */
-    bottom: number;
-  }[] = [];
+  /** 可站立的家具顶面（沙发座、桌面、木箱、高柜、木板桥等） */
+  private readonly platforms: StaticPlatform[] = [];
+  private nextPlatformId = 1;
   private readonly mats = new Map<string, THREE.MeshStandardMaterial>();
 
   constructor(
@@ -73,6 +69,7 @@ export class Room {
     sz: number,
     color: number,
     q?: THREE.Quaternion,
+    opts?: { yarnAllowed?: boolean },
   ): THREE.Mesh {
     const mesh = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), this.material(color));
     mesh.position.set(cx, cy, cz);
@@ -91,30 +88,60 @@ export class Room {
       this.blocked.push(b);
       this.catBlocked.push(b);
     }
-    this.registerPlatform(cx, cy, cz, sx, sy, sz);
+    this.registerPlatform(cx, cy, cz, sx, sy, sz, opts);
     return mesh;
   }
 
   /** 顶面足够大且高度可跳跃的方块，视为猫与玩家都能站的平台 */
-  private registerPlatform(cx: number, cy: number, cz: number, sx: number, sy: number, sz: number) {
+  private registerPlatform(
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    opts?: { yarnAllowed?: boolean },
+  ) {
     const top = cy + sy / 2;
-    if (sy < 0.05 || top < 0.3 || top > 1.5) return;
+    if (sy < 0.05 || top < 0.3 || top > CONFIG.world.maxSurfaceHeight) return;
     if (Math.min(sx, sz) < 0.35) return;
     this.platforms.push({
+      id: this.nextPlatformId++,
       x0: cx - sx / 2,
       z0: cz - sz / 2,
       x1: cx + sx / 2,
       z1: cz + sz / 2,
       top,
       bottom: Math.max(0, cy - sy / 2),
+      tier: tierForTop(top),
+      yarnAllowed: opts?.yarnAllowed ?? true,
     });
   }
 
-  /** 某点脚下最近的平台顶面高度，地板为 0 */
+  /** 供猫的表面图寻路使用 */
+  getPlatforms(): readonly StaticPlatform[] {
+    return this.platforms;
+  }
+
+  /** 某点上方最高的平台顶面高度，地板为 0（用于毛线/ Furniture 顶面查询） */
   groundHeightAt(x: number, z: number): number {
     let h = 0;
     for (const p of this.platforms) {
       if (x >= p.x0 - 0.03 && x <= p.x1 + 0.03 && z >= p.z0 - 0.03 && z <= p.z1 + 0.03 && p.top > h) h = p.top;
+    }
+    return h;
+  }
+
+  /**
+   * 高度感知的支撑面高度：只接受不高于脚下太多（用于小台阶容差）的台面。
+   * 从木板桥下方经过时不会把角色直接抬到桥面。
+   */
+  supportHeightAt(x: number, z: number, fromY: number): number {
+    let h = 0;
+    for (const p of this.platforms) {
+      if (x < p.x0 - 0.03 || x > p.x1 + 0.03 || z < p.z0 - 0.03 || z > p.z1 + 0.03) continue;
+      if (p.top > fromY + 0.15) continue;
+      if (p.top > h) h = p.top;
     }
     return h;
   }
@@ -130,11 +157,23 @@ export class Room {
     return h;
   }
 
-  /** 在某块家具顶面随机取一个可放置点 */
+  /** 某个高度之上最近的障碍底面（用于猫跳跃落点的头顶净空检查） */
+  overheadBottomAt(x: number, z: number, fromY: number): number {
+    let h = Infinity;
+    for (const p of this.platforms) {
+      if (x < p.x0 - 0.03 || x > p.x1 + 0.03 || z < p.z0 - 0.03 || z > p.z1 + 0.03) continue;
+      if (p.bottom > fromY + 0.05) h = Math.min(h, p.bottom);
+    }
+    return h;
+  }
+
+  /** 按平台层级加权取一个可放置毛线的点 */
   spawnPointOnPlatform(margin = 0.15): { x: number; z: number; y: number } | null {
-    if (this.platforms.length === 0) return null;
+    const pool = this.platforms.filter((p) => p.yarnAllowed && p.top >= 0.3);
+    if (pool.length === 0) return null;
     for (let tries = 0; tries < 24; tries++) {
-      const p = this.platforms[Math.floor(Math.random() * this.platforms.length)];
+      const p = weightedPickPlatform(pool, CONFIG.yarn.platformWeights);
+      if (!p) return null;
       const mx = Math.max(0, Math.min(margin, (p.x1 - p.x0) / 2 - 0.02));
       const mz = Math.max(0, Math.min(margin, (p.z1 - p.z0) / 2 - 0.02));
       const x = p.x0 + mx + Math.random() * (p.x1 - p.x0 - 2 * mx);
@@ -145,9 +184,9 @@ export class Room {
     return null;
   }
 
-  /** 某点所在的最高平台（用于猫攀爬落点） */
-  platformAt(x: number, z: number): { x0: number; z0: number; x1: number; z1: number; top: number } | null {
-    let best: { x0: number; z0: number; x1: number; z1: number; top: number } | null = null;
+  /** 某点所在的最高平台 */
+  platformAt(x: number, z: number): StaticPlatform | null {
+    let best: StaticPlatform | null = null;
     for (const p of this.platforms) {
       if (x < p.x0 - 0.05 || x > p.x1 + 0.05 || z < p.z0 - 0.05 || z > p.z1 + 0.05) continue;
       if (!best || p.top > best.top) best = p;
@@ -208,11 +247,12 @@ export class Room {
   }
 
   /**
-   * 斜坡：从地面 (lowX, 0, lowZ) 沿 dir 方向升到 height 高度。
-   * 木板长轴沿行走方向，厚度 0.08。
+   * 斜坡：从 (lowX, lowY, lowZ) 沿 dir 方向升到 high = lowY + height。
+   * 木板顶面与两端台面齐平，厚度 0.08。
    */
   private ramp(
     lowX: number,
+    lowY: number,
     lowZ: number,
     dirX: number,
     dirZ: number,
@@ -223,6 +263,9 @@ export class Room {
   ) {
     const theta = (angleDeg * Math.PI) / 180;
     const len = height / Math.sin(theta);
+    const run = height / Math.tan(theta);
+    const thickness = 0.08;
+    const halfT = thickness / 2;
     const dir = new THREE.Vector3(dirX, 0, dirZ).normalize();
 
     const qYaw = new THREE.Quaternion().setFromAxisAngle(
@@ -232,12 +275,12 @@ export class Room {
     const qTilt = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 0, 1), theta);
     const q = qYaw.multiply(qTilt);
 
-    const half = len / 2;
-    const cx = lowX + dir.x * half * Math.cos(theta);
-    const cz = lowZ + dir.z * half * Math.cos(theta);
-    const cy = half * Math.sin(theta) + 0.03;
+    // 让木板上表面正好穿过 low → high 连线
+    const cx = lowX + dir.x * (run / 2 + Math.sin(theta) * halfT);
+    const cz = lowZ + dir.z * (run / 2 + Math.sin(theta) * halfT);
+    const cy = lowY + height / 2 - Math.cos(theta) * halfT;
 
-    const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, 0.08, boardWidth), this.material(color));
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(len, thickness, boardWidth), this.material(color));
     mesh.position.set(cx, cy, cz);
     mesh.quaternion.copy(q);
     mesh.castShadow = true;
@@ -246,18 +289,80 @@ export class Room {
 
     const body = this.fixedBody(cx, cy, cz, q);
     this.world.createCollider(
-      RAPIER.ColliderDesc.cuboid(len / 2, 0.04, boardWidth / 2)
+      RAPIER.ColliderDesc.cuboid(len / 2, halfT, boardWidth / 2)
         .setFriction(0.95)
         .setRestitution(0.0),
       body,
     );
 
-    // 斜坡占地对猫的寻路来说不可通行（玩家仍可滚上去）
-    const a = (len * Math.cos(theta)) / 2;
+    // 斜坡占地对猫的地面寻路来说不可通行（猫通过跳跃越过；玩家可滚上去）
+    const footX = lowX + dir.x * (run / 2);
+    const footZ = lowZ + dir.z * (run / 2);
+    const a = run / 2;
     const b = boardWidth / 2;
     const hx = Math.abs(dir.x) * a + Math.abs(dir.z) * b;
     const hz = Math.abs(dir.z) * a + Math.abs(dir.x) * b;
-    this.catBlocked.push({ x0: cx - hx, z0: cz - hz, x1: cx + hx, z1: cz + hz });
+    this.catBlocked.push({ x0: footX - hx, z0: footZ - hz, x1: footX + hx, z1: footZ + hz });
+  }
+
+  /** 新增垂直场景：中台抽屉柜、高台高柜、水平木板桥与斜木板 */
+  private buildVerticalLayout() {
+    for (const f of NEW_FURNITURE) {
+      this.box(f.x, f.h / 2, f.z, f.w, f.h, f.d, f.color);
+      this.addFurnitureDetails(f);
+    }
+    for (const b of BRIDGES) {
+      this.box(b.x, b.top - 0.04, b.z, b.sx, 0.08, b.sz, b.color, undefined, {
+        yarnAllowed: b.yarnAllowed,
+      });
+    }
+    for (const r of RAMPS) {
+      this.ramp(r.lowX, r.lowY, r.lowZ, r.dirX, r.dirZ, r.angleDeg, r.height, r.width, r.color);
+    }
+  }
+
+  /** 家具外观细节（无碰撞，仅单机/联机共用的主体碰撞之外的装饰） */
+  private addFurnitureDetails(f: FurnitureDef) {
+    const trim = this.material(f.trim, 0.85);
+    const handle = this.material(0x3c3a37, 0.4);
+    const alongZ = f.facing === 'east' || f.facing === 'west';
+    const tangent = (alongZ ? f.d : f.w) - 0.14;
+
+    const panel = (along: number, y: number, len: number, height: number, mat: THREE.Material, out = 0.03) => {
+      let mesh: THREE.Mesh;
+      if (alongZ) {
+        const sign = f.facing === 'east' ? 1 : -1;
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(out, height, len), mat);
+        mesh.position.set(f.x + sign * (f.w / 2 + out / 2 - 0.004), y, f.z + along);
+      } else {
+        const sign = f.facing === 'south' ? 1 : -1;
+        mesh = new THREE.Mesh(new THREE.BoxGeometry(len, height, out), mat);
+        mesh.position.set(f.x + along, y, f.z + sign * (f.d / 2 + out / 2 - 0.004));
+      }
+      mesh.castShadow = true;
+      this.group.add(mesh);
+    };
+
+    if (f.kind === 'drawer') {
+      // 两层抽屉面板 + 拉手
+      for (const y of [f.h * 0.32, f.h * 0.7]) {
+        panel(0, y, tangent, f.h * 0.27, trim, 0.025);
+        panel(0, y, 0.16, 0.05, handle, 0.06);
+      }
+      return;
+    }
+
+    // 高柜：双开门 + 竖向拉手 + 顶部装饰线
+    const doorW = (tangent - 0.05) / 2;
+    for (const side of [-1, 1]) {
+      const along = side * (doorW / 2 + 0.012);
+      panel(along, f.h * 0.5, doorW, f.h * 0.78, trim, 0.025);
+      panel(along - side * (doorW / 2 - 0.06), f.h * 0.52, 0.035, 0.2, handle, 0.055);
+    }
+    const cornice = new THREE.Mesh(new THREE.BoxGeometry(f.w + 0.04, 0.06, f.d + 0.04), trim);
+    cornice.position.set(f.x, f.h - 0.03, f.z);
+    cornice.castShadow = true;
+    this.group.add(cornice);
   }
 
   private build() {
@@ -313,11 +418,123 @@ export class Room {
     this.coffeeTable(9.2, 3.6);
 
     // ---------- 上高路线 1：坡板 → 沙发 A（顶端落在沙发右缘 x=5.2）----------
-    this.ramp(6.76, 8.6, -1, 0, 30, 0.9, 0.9, 0x8d6742);
+    this.ramp(6.76, 0, 8.6, -1, 0, 30, 0.9, 0.9, 0x8d6742);
     // ---------- 上高路线 2：坡板 → 桌面（顶端落在桌左缘 x=8.6）----------
-    this.ramp(7.23, 11.6, 1, 0, 30, 0.79, 0.9, 0x8d6742);
+    this.ramp(7.23, 0, 11.6, 1, 0, 30, 0.79, 0.9, 0x8d6742);
     // ---------- 上高路线 3：靠墙立着的拖把（撞倒后成斜坡）----------
     this.mop();
+
+    // ---------- 垂直场景：抽屉柜、高柜、木板桥与家具间斜板 ----------
+    this.buildVerticalLayout();
+
+    // ---------- 可缠绕挂点：壁灯、高位挂钩 ----------
+    this.buildAnchors();
+  }
+
+  private buildAnchors() {
+    const metal = new THREE.MeshStandardMaterial({
+      color: 0x5d5a55,
+      roughness: 0.38,
+      metalness: 0.75,
+    });
+    const darkMetal = new THREE.MeshStandardMaterial({
+      color: 0x3c3a37,
+      roughness: 0.45,
+      metalness: 0.65,
+    });
+    const bulbMat = new THREE.MeshStandardMaterial({
+      color: 0xfff1c2,
+      emissive: 0xffd98a,
+      emissiveIntensity: 1.4,
+      roughness: 0.35,
+    });
+    const shadeMat = new THREE.MeshStandardMaterial({
+      color: 0x4c5a66,
+      roughness: 0.55,
+      metalness: 0.35,
+    });
+
+    for (const a of ANCHORS) {
+      this.buildAnchor(a, metal, darkMetal, bulbMat, shadeMat);
+    }
+  }
+
+  private buildAnchor(
+    a: AnchorDef,
+    metal: THREE.Material,
+    darkMetal: THREE.Material,
+    bulbMat: THREE.Material,
+    shadeMat: THREE.Material,
+  ) {
+    const mount = new THREE.Vector3(a.mx, a.my, a.mz);
+    const tip = new THREE.Vector3(a.x, a.y, a.z);
+    const dir = tip.clone().sub(mount);
+    const len = dir.length();
+    if (len < 1e-4) return;
+    const unit = dir.clone().normalize();
+
+    // 安装面与朝向
+    const horizontal = new THREE.Vector3(unit.x, 0, unit.z);
+    if (horizontal.lengthSq() < 1e-4) horizontal.set(0, 0, 1);
+    horizontal.normalize();
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.14, 0.035), metal);
+    plate.position.copy(mount).addScaledVector(horizontal, 0.018);
+    plate.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), horizontal);
+    plate.castShadow = true;
+    this.group.add(plate);
+
+    if (a.kind === 'wallLamp') {
+      // 连杆
+      const arm = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, len, 10), darkMetal);
+      arm.position.copy(mount).addScaledVector(dir, 0.5);
+      arm.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), unit);
+      arm.castShadow = true;
+      this.group.add(arm);
+
+      // 灯罩与灯泡
+      const shade = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.055, 0.16, 0.18, 16, 1, true),
+        shadeMat,
+      );
+      shade.position.copy(tip).add(new THREE.Vector3(0, 0.1, 0));
+      shade.castShadow = true;
+      this.group.add(shade);
+
+      const bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 12, 10), bulbMat);
+      bulb.position.copy(tip).add(new THREE.Vector3(0, 0.05, 0));
+      this.group.add(bulb);
+
+      // 绑线环（挂点位置）
+      const ring = new THREE.Mesh(new THREE.TorusGeometry(0.05, 0.012, 6, 16), metal);
+      ring.position.copy(tip);
+      ring.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), horizontal);
+      ring.castShadow = true;
+      this.group.add(ring);
+      return;
+    }
+
+    if (a.kind === 'hook') {
+      const curve = new THREE.CatmullRomCurve3([
+        mount.clone().addScaledVector(horizontal, 0.02),
+        mount.clone().addScaledVector(unit, len * 0.55),
+        tip.clone(),
+        tip.clone().add(new THREE.Vector3(0, -0.055, 0)).addScaledVector(horizontal, 0.025),
+      ]);
+      const hook = new THREE.Mesh(new THREE.TubeGeometry(curve, 12, 0.014, 6, false), metal);
+      hook.castShadow = true;
+      this.group.add(hook);
+      return;
+    }
+
+    // 钉子
+    const nail = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, len, 8), darkMetal);
+    nail.position.copy(mount).addScaledVector(dir, 0.5);
+    nail.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), unit);
+    this.group.add(nail);
+    const head = new THREE.Mesh(new THREE.SphereGeometry(0.03, 10, 8), metal);
+    head.position.copy(tip);
+    head.castShadow = true;
+    this.group.add(head);
   }
 
   private sofa(cx: number, cz: number, backZ: 1 | -1) {

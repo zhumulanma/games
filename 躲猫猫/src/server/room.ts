@@ -11,27 +11,32 @@ import type {
   SkillType,
   SnapshotMessage,
   WelcomeMessage,
+  WindHint,
 } from '../shared/protocol';
 import { BallPhysics, type PlayerInput, type Vector3 } from '../shared/ballPhysics';
 import { RoomPhysics } from '../shared/roomPhysics';
 import { CONFIG, clamp, maxSpeedOf, randInt } from '../config';
 import { ServerCat, type CatTarget } from './cat';
-import { ServerYarns } from './yarns';
+import { ServerYarns, type ServerYarn } from './yarns';
 import { deeplyWedged, rescueToFreeSpot } from '../shared/stuck';
+import { ANCHORS, getAnchor, type AnchorDef } from '../shared/anchors';
+import { applyAnchorConstraint, applyEntangleConstraint, hasLineOfSight } from '../shared/tether';
 
 const DT = 1 / 30;
-const SKILLS: SkillType[] = ['tighten', 'wind', 'cut'];
+const SKILLS: SkillType[] = ['tighten', 'relax', 'wind', 'cut'];
 const SKILL_CAST: Record<SkillType, number> = {
   tighten: CONFIG.skills.tighten.cast,
+  relax: CONFIG.skills.relax.cast,
   wind: CONFIG.skills.wind.cast,
   cut: CONFIG.skills.cut.cast,
 };
 const SKILL_CD: Record<SkillType, number> = {
   tighten: CONFIG.skills.tighten.cd,
+  relax: CONFIG.skills.relax.cd,
   wind: CONFIG.skills.wind.cd,
   cut: CONFIG.skills.cut.cd,
 };
-const ZERO_INPUT: PlayerInput = { moveX: 0, moveY: 0, yaw: 0, tighten: false, wind: false, cut: false };
+const ZERO_INPUT: PlayerInput = { moveX: 0, moveY: 0, yaw: 0, tighten: false, relax: false, wind: false, cut: false };
 
 export interface ClientConnection extends CatTarget {
   ws: WebSocket;
@@ -48,16 +53,16 @@ export interface ClientConnection extends CatTarget {
   stun: number;
   casting: { type: SkillType; t: number } | null;
   cds: Record<SkillType, number>;
-  woundBy: ClientConnection | null;
   lastHeld: Record<SkillType, boolean>;
   exposeCd: number;
   bumpCd: number;
-  /** 甩线输入与冷却 */
-  trap: boolean;
-  lastTrap: boolean;
-  /** 上一帧「断开」输入（未被缠住时会丢诱饵） */
-  lastCut: boolean;
-  teaseCd: number;
+  /** 正在与谁缠绕（对称关系） */
+  entangledWith: ClientConnection | null;
+  /** 当前连接的挂点与绳长 */
+  anchorId: number | null;
+  anchorRope: number;
+  /** 本次缠绕读条锁定的目标 */
+  windLock: { target: ClientConnection | null; yarn: ServerYarn | null; anchor: AnchorDef | null } | null;
   stuckT: number;
   lastPosition: Vector3;
 }
@@ -77,9 +82,6 @@ export class GameRoom {
   private tick = 0;
   private interval: NodeJS.Timeout | null = null;
   private nextPlayerId = 1;
-  private nextTeaseId = 1;
-  private readonly traps: { id: number; x: number; z: number; life: number }[] = [];
-  private readonly decoys: { id: number; x: number; z: number; life: number }[] = [];
 
   constructor(code: string) {
     this.code = code;
@@ -93,12 +95,10 @@ export class GameRoom {
       const client = p as ClientConnection;
       client.held = true;
       client.casting = null;
+      client.windLock = null;
       client.ball.beginHold();
-      this.breakIncomingWind(client);
-      this.clearWindLink(client);
-      // 被抓住时刷新「断开」冷却，保证能立刻丢诱饵自救
-      client.cds.cut = 0;
-      client.lastCut = false;
+      this.breakAllLinks(client);
+      this.cancelIncomingWind(client);
       this.toast(`${client.name} 被猫抓住了`, 'warning');
     };
     this.cat.onPlayTick = (p, catPos, t, yaw) => {
@@ -166,15 +166,14 @@ export class GameRoom {
       eliminated: false,
       stun: 0,
       casting: null,
-      cds: { tighten: 0, wind: 0, cut: 0 },
-      woundBy: null,
-      lastHeld: { tighten: false, wind: false, cut: false },
+      cds: { tighten: 0, relax: 0, wind: 0, cut: 0 },
+      lastHeld: { tighten: false, relax: false, wind: false, cut: false },
       exposeCd: 0,
       bumpCd: 0,
-      trap: false,
-      lastTrap: false,
-      lastCut: false,
-      teaseCd: 0,
+      entangledWith: null,
+      anchorId: null,
+      anchorRope: 0,
+      windLock: null,
       stuckT: 0,
       lastPosition: { ...spawn },
     };
@@ -191,10 +190,8 @@ export class GameRoom {
     if (idx < 0) return;
     const [client] = this.clients.splice(idx, 1);
     this.yarns.setPlayerCount(this.clients.length);
-    this.clearWindLink(client);
-    for (const other of this.clients) {
-      if (other.woundBy === client) other.woundBy = null;
-    }
+    this.breakAllLinks(client);
+    this.cancelIncomingWind(client);
     client.eliminated = true;
     client.ball.destroy();
     this.toast(`${client.name} 离开了房间`, 'info');
@@ -225,10 +222,10 @@ export class GameRoom {
       moveY,
       yaw: Number.isFinite(msg.yaw) ? msg.yaw : 0,
       tighten: !!msg.skills?.tighten,
+      relax: !!msg.skills?.relax,
       wind: !!msg.skills?.wind,
       cut: !!msg.skills?.cut,
     };
-    client.trap = !!msg.trap;
   }
 
   start() {
@@ -249,13 +246,9 @@ export class GameRoom {
     this.phase = 'running';
     this.timeLeft = CONFIG.match.duration;
     this.tick = 0;
-    this.traps.length = 0;
-    this.decoys.length = 0;
     for (const c of this.clients) {
       c.input = { ...ZERO_INPUT };
-      c.trap = false;
-      c.lastTrap = false;
-      c.lastCut = false;
+      c.windLock = null;
     }
     this.toast('游戏开始！', 'success');
     this.broadcastSnapshot();
@@ -279,8 +272,6 @@ export class GameRoom {
       yarns: this.yarns.snapshots(),
       cat: this.cat.snapshot(),
       mopDown: this.room.mopDown,
-      traps: this.traps.map((t) => ({ id: t.id, x: t.x, z: t.z })),
-      decoys: this.decoys.map((d) => ({ id: d.id, x: d.x, z: d.z })),
     };
   }
 
@@ -299,10 +290,10 @@ export class GameRoom {
       if (!client.eliminated) this.checkImpact(client, before[i]);
     }
     this.checkBumpSteal();
+    this.applyLinkConstraints();
 
     this.fixStuck(DT);
     this.cat.update(DT, this.clients);
-    this.updateTeaseObjects(DT);
     this.yarns.update(DT);
     this.checkKnockable();
     this.timeLeft = Math.max(0, this.timeLeft - DT);
@@ -318,47 +309,82 @@ export class GameRoom {
   private tickPlayer(p: ClientConnection, input: PlayerInput, dt: number) {
     p.exposeCd = Math.max(0, p.exposeCd - dt);
     p.bumpCd = Math.max(0, p.bumpCd - dt);
-    p.teaseCd = Math.max(0, p.teaseCd - dt);
     for (const k of SKILLS) p.cds[k] = Math.max(0, p.cds[k] - dt);
-
-    const cutPressed = input.cut && !p.lastCut;
-    const trapPressed = p.trap && !p.lastTrap;
-    p.lastCut = input.cut;
-    p.lastTrap = p.trap;
-    // 「断开」：没有露出线头时不可用；露出线头（或被猫抓住）时，
-    // 被缠绕则断开连线，否则丢线团诱饵
-    if (
-      (cutPressed || (p.held && input.cut)) &&
-      !p.eliminated &&
-      !p.woundBy &&
-      p.cds.cut <= 0 &&
-      (p.exposed || p.held)
-    ) {
-      this.tryTease(p, 'decoy');
-    }
-    if (trapPressed && !p.eliminated && p.teaseCd <= 0) {
-      this.tryTease(p, 'trap');
-    }
 
     if (p.held) return;
     if (p.stun > 0) p.stun = Math.max(0, p.stun - dt);
-    if (this.canAct(p)) this.tickSkills(p, input, dt);
-    if (this.canAct(p) && p.casting?.type === 'wind') p.ball.spinInPlace();
-    else p.ball.update(dt, this.canAct(p) ? input : ZERO_INPUT, !!p.casting);
+
+    if (!p.eliminated && p.anchorId !== null && this.canAct(p)) {
+      if (input.tighten) this.reelAnchor(p, dt);
+      else if (input.relax) this.relaxAnchor(p, dt);
+    }
+
+    if (this.canAct(p)) {
+      this.tickSkills(p, input, dt);
+    } else if (p.casting) {
+      if (p.casting.type === 'wind') p.windLock = null;
+      p.casting = null;
+    }
+
+    if (p.eliminated) return;
+    if (this.canAct(p) && p.casting?.type === 'wind') {
+      p.ball.spinInPlace();
+    } else {
+      const castingScale = p.casting ? CONFIG.exposure.castingMoveScale : 1;
+      const entangledScale = p.entangledWith ? CONFIG.entangle.moveScale : 1;
+      const scale = Math.min(castingScale, entangledScale);
+      p.ball.update(
+        dt,
+        this.canAct(p) ? input : ZERO_INPUT,
+        scale,
+        p.anchorId !== null ? CONFIG.anchor.swingAirControl : undefined,
+      );
+    }
   }
 
   private canAct(p: ClientConnection): boolean {
     return !p.eliminated && !p.held && p.stun <= 0;
   }
 
+  private reelAnchor(p: ClientConnection, dt: number) {
+    const anchor = p.anchorId !== null ? getAnchor(p.anchorId) : undefined;
+    if (!anchor) {
+      this.breakAnchor(p);
+      return;
+    }
+    const minRope = p.ball.radius + CONFIG.anchor.minRopeMargin;
+    if (p.anchorRope > minRope) {
+      p.anchorRope = Math.max(minRope, p.anchorRope - CONFIG.anchor.ropeSpeed * dt);
+    }
+  }
+
+  /** 挂点放线：慢慢拉开与挂点的距离，绳长不超过末根毛线长度 */
+  private relaxAnchor(p: ClientConnection, dt: number) {
+    const anchor = p.anchorId !== null ? getAnchor(p.anchorId) : undefined;
+    if (!anchor) {
+      this.breakAnchor(p);
+      return;
+    }
+    const maxRope = p.ball.lastStrandLen;
+    if (p.anchorRope < maxRope) {
+      p.anchorRope = Math.min(maxRope, p.anchorRope + CONFIG.anchor.ropeSpeed * dt);
+    }
+  }
+
+  private canUseCut(p: ClientConnection): boolean {
+    return !p.eliminated && (p.exposed || p.entangledWith !== null || p.anchorId !== null);
+  }
+
   private tickSkills(p: ClientConnection, input: PlayerInput, dt: number) {
     const held: Record<SkillType, boolean> = {
       tighten: input.tighten,
+      relax: input.relax,
       wind: input.wind,
       cut: input.cut,
     };
     const pressed: Record<SkillType, boolean> = {
       tighten: held.tighten && !p.lastHeld.tighten,
+      relax: false,
       wind: held.wind && !p.lastHeld.wind,
       cut: held.cut && !p.lastHeld.cut,
     };
@@ -368,7 +394,12 @@ export class GameRoom {
     if (c) {
       // 技能点击后即持续读条，松开手指不会中断
       if (!this.canAct(p)) {
-        if (c.type === 'wind') this.clearWindLink(p);
+        if (c.type === 'wind') p.windLock = null;
+        p.casting = null;
+        return;
+      }
+      if (c.type === 'wind' && !this.windLockValid(p)) {
+        p.windLock = null;
         p.casting = null;
         return;
       }
@@ -381,125 +412,295 @@ export class GameRoom {
       return;
     }
     for (const k of SKILLS) {
+      if (k === 'relax') continue; // 放松仅在挂点状态下按住生效，不读条
       if (!held[k] || p.cds[k] > 0) continue;
-      if (k === 'cut' && !p.woundBy) continue;
+      if (k === 'cut' && !this.canUseCut(p)) continue;
+      if (p.anchorId !== null && k !== 'cut') continue;
       if (k === 'wind') {
-        const target = this.findWindTarget(p);
-        const yarn = this.yarns.findNear(
-        p.ball.position,
-        CONFIG.yarn.windRange,
-        p.ball.position.y - p.ball.radius,
-      );
-        if (!target && !yarn) {
-          if (pressed.wind) this.toast('距离太远：靠近地上毛线或露线头的玩家', 'info', p.playerId);
+        const info = this.findWindTarget(p);
+        if (!info.target && !info.yarn && !info.anchor) {
+          if (pressed.wind) {
+            this.toast('距离太远：靠近毛线、露线头的玩家或挂点', 'info', p.playerId);
+          }
           continue;
         }
-        if (target) target.woundBy = p;
+        p.windLock = info;
       }
       p.casting = { type: k, t: 0 };
       break;
     }
   }
 
+  private windLockValid(p: ClientConnection): boolean {
+    const lock = p.windLock;
+    if (!lock) return false;
+    if (lock.target) return !lock.target.eliminated && !lock.target.held;
+    if (lock.yarn) return this.yarns.items.includes(lock.yarn);
+    if (lock.anchor) return this.canAttachAnchor(p, lock.anchor);
+    return false;
+  }
+
   private resolveSkill(p: ClientConnection, type: SkillType) {
+    if (type === 'relax') return; // 放松是按住放线，不在这里结算
     if (type === 'tighten') {
+      if (p.anchorId !== null) return;
+      const wasExposed = p.exposed;
       p.exposed = false;
-      if (p.woundBy) {
-        const attacker = p.woundBy;
-        p.woundBy = null;
-        attacker.casting = null;
-        attacker.stun = 0.4;
-        this.toast(`${p.name} 挣脱了缠绕`, 'success');
-      }
+      if (wasExposed) this.toast(`${p.name} 收紧了线头`, 'info');
       return;
     }
     if (type === 'cut') {
-      const attacker = p.woundBy;
-      if (!attacker) return;
-      p.woundBy = null;
-      attacker.casting = null;
-      attacker.stun = CONFIG.skills.cut.attackerStun;
-      const lost = p.ball.takeOuterStrand(false);
-      if (lost > 0) this.yarns.spawn(1, p.ball.position);
-      this.toast(`${p.name} 断开了最外层毛线`, 'info');
+      this.resolveCut(p);
       return;
     }
     this.resolveWind(p);
   }
 
+  private resolveCut(p: ClientConnection) {
+    if (p.eliminated) return;
+    const linked = p.entangledWith !== null || p.anchorId !== null;
+    this.breakEntangle(p);
+    this.breakAnchor(p);
+    p.exposed = false;
+
+    const lost = p.ball.takeOuterStrand(true);
+    if (lost > 0) {
+      if (!linked) this.yarns.spawnExact(lost, p.ball.position);
+      this.toast(`${p.name} 断开了 ${lost.toFixed(1)} m 毛线`, 'info');
+    }
+    if (p.ball.strands.length === 0) this.eliminate(p);
+  }
+
   private resolveWind(p: ClientConnection) {
-    this.clearWindLink(p);
-    const target = this.findWindTarget(p);
+    const locked = p.windLock;
+    p.windLock = null;
+    let target: ClientConnection | null = null;
+    let yarn: ServerYarn | null = null;
+    let anchor: AnchorDef | null = null;
+
+    if (locked) {
+      if (locked.target && !locked.target.eliminated) target = locked.target;
+      if (locked.yarn && this.yarns.items.includes(locked.yarn)) yarn = locked.yarn;
+      if (locked.anchor && this.canAttachAnchor(p, locked.anchor)) anchor = locked.anchor;
+    } else {
+      const info = this.findWindTarget(p);
+      target = info.target;
+      yarn = info.yarn;
+      anchor = info.anchor;
+    }
+
     if (target) {
-      const ratio = p.ball.diameter / target.ball.diameter;
-      const tol = CONFIG.match.tieTolerance;
-      if (ratio > 1 + tol) {
-        const lost = target.ball.takeOuterStrand();
-        if (lost > 0) {
-          p.ball.addStrand(lost);
-          this.toast(`${p.name} 从 ${target.name} 身上缠走 ${lost.toFixed(1)} m`, 'warning');
-          if (target.ball.strands.length === 0) this.eliminate(target);
-        }
-      } else if (Math.abs(ratio - 1) <= tol) {
-        this.pushApart(p, target);
-        this.toast(`${p.name} 与 ${target.name} 直径相同，被弹开`, 'warning');
-      } else {
-        this.toast(`${p.name} 比目标小，缠不动`, 'warning');
+      this.resolvePlayerWind(p, target);
+      return;
+    }
+    if (yarn) {
+      p.ball.addStrand(yarn.len);
+      this.yarns.remove(yarn);
+      this.toast(`${p.name} 捡到 ${yarn.len.toFixed(1)} m 毛线`, 'success');
+      return;
+    }
+    if (anchor) {
+      this.resolveAnchorWind(p, anchor);
+    }
+  }
+
+  private resolvePlayerWind(p: ClientConnection, target: ClientConnection) {
+    if (target === p || target.eliminated || target.held) return;
+    if (p.entangledWith && p.entangledWith !== target) return;
+    if (target.entangledWith && target.entangledWith !== p) {
+      this.toast(`${target.name} 已被其他人缠绕`, 'info', p.playerId);
+      return;
+    }
+    if (target.anchorId !== null) this.breakAnchor(target);
+
+    if (p.entangledWith !== target) {
+      p.entangledWith = target;
+      target.entangledWith = p;
+      this.toast(`${p.name} 缠住了 ${target.name}`, 'info');
+    }
+
+    if (p.ball.diameter + 1e-6 >= target.ball.diameter + CONFIG.skills.wind.stealGap) {
+      const lost = target.ball.takeOuterStrand(true);
+      if (lost > 0) {
+        p.ball.addStrand(lost);
+        this.toast(`${p.name} 从 ${target.name} 身上缠走 ${lost.toFixed(1)} m`, 'warning');
+        if (target.ball.strands.length === 0) this.eliminate(target);
       }
     } else {
-      const yarn = this.yarns.findNear(
-        p.ball.position,
-        CONFIG.yarn.windRange,
-        p.ball.position.y - p.ball.radius,
+      this.toast(
+        `${p.name} 直径不足（需比 ${target.name} 大 ${CONFIG.skills.wind.stealGap.toFixed(1)} m），缠不动`,
+        'warning',
       );
-      if (yarn) {
-        p.ball.addStrand(yarn.len);
-        this.yarns.remove(yarn);
-        this.toast(`${p.name} 捡到 ${yarn.len.toFixed(1)} m 毛线`, 'success');
-      }
     }
   }
 
-  private findWindTarget(p: ClientConnection): ClientConnection | null {
-    let best: ClientConnection | null = null;
-    let bestD = CONFIG.skills.wind.playerRange ** 2;
-    const pp = p.ball.position;
-    for (const q of this.clients) {
-      if (q === p || q.eliminated || !q.exposed) continue;
+  private resolveAnchorWind(p: ClientConnection, anchor: AnchorDef) {
+    if (p.anchorId !== null || p.entangledWith !== null) return;
+    if (!this.canAttachAnchor(p, anchor)) {
+      this.toast('距离太远或被遮挡，缠不到挂点', 'info', p.playerId);
+      return;
+    }
+    p.anchorId = anchor.id;
+    // 初始绳长取当前距离（拉直状态）：按住「放松」可慢慢放线拉开，「缩紧」收线拉近
+    const dist = Math.hypot(
+      anchor.x - p.ball.position.x,
+      anchor.y - p.ball.position.y,
+      anchor.z - p.ball.position.z,
+    );
+    const minRope = p.ball.radius + CONFIG.anchor.minRopeMargin;
+    p.anchorRope = Math.min(p.ball.lastStrandLen, Math.max(minRope, dist));
+    this.toast(`${p.name} 缠住了挂点`, 'success');
+  }
+
+  private canAttachAnchor(p: ClientConnection, anchor: AnchorDef): boolean {
+    const maxDist = p.ball.lastStrandLen;
+    if (maxDist <= 0) return false;
+    const pos = p.ball.position;
+    const dist = Math.hypot(anchor.x - pos.x, anchor.y - pos.y, anchor.z - pos.z);
+    if (dist > maxDist + 1e-4) return false;
+    return hasLineOfSight(this.physics, pos, anchor, p.ball.body, CONFIG.anchor.rayMargin);
+  }
+
+  private findWindTarget(p: ClientConnection): {
+    target: ClientConnection | null;
+    yarn: ServerYarn | null;
+    anchor: AnchorDef | null;
+  } {
+    const pos = p.ball.position;
+    const EPS = 1e-4;
+    let target: ClientConnection | null = null;
+    let yarn: ServerYarn | null = null;
+    let anchor: AnchorDef | null = null;
+    let bestD = Infinity;
+
+    // 1. 玩家（同距离时优先级最高）
+    if (p.entangledWith && !p.entangledWith.eliminated) {
+      const q = p.entangledWith;
       const qp = q.ball.position;
-      const d = (qp.x - pp.x) ** 2 + (qp.y - pp.y) ** 2 + (qp.z - pp.z) ** 2;
-      if (d < bestD) {
-        bestD = d;
-        best = q;
+      target = q;
+      bestD = Math.hypot(qp.x - pos.x, qp.y - pos.y, qp.z - pos.z);
+    } else {
+      const maxRange = CONFIG.skills.wind.playerRange;
+      for (const q of this.clients) {
+        if (q === p || q.eliminated || q.held || !q.exposed) continue;
+        if (q.entangledWith && q.entangledWith !== p) continue;
+        const qp = q.ball.position;
+        const d = Math.hypot(qp.x - pos.x, qp.y - pos.y, qp.z - pos.z);
+        if (d <= maxRange + EPS && d < bestD) {
+          bestD = d;
+          target = q;
+        }
       }
     }
-    return best;
+
+    // 2. 散落毛线：必须比玩家更近才替换
+    const nearYarn = this.yarns.findNear(
+      pos,
+      CONFIG.yarn.windRange,
+      pos.y - p.ball.radius,
+    );
+    if (nearYarn) {
+      const d = Math.hypot(nearYarn.x - pos.x, nearYarn.y - pos.y, nearYarn.z - pos.z);
+      if (d < bestD - EPS) {
+        yarn = nearYarn;
+        target = null;
+        bestD = d;
+      }
+    }
+
+    // 3. 挂点：必须比玩家/毛线更近才替换
+    if (p.anchorId === null && p.entangledWith === null) {
+      const maxDist = p.ball.lastStrandLen;
+      if (maxDist > 0) {
+        let bestA: AnchorDef | null = null;
+        let bestAD = maxDist + EPS;
+        for (const a of ANCHORS) {
+          const d = Math.hypot(a.x - pos.x, a.y - pos.y, a.z - pos.z);
+          if (d >= bestAD) continue;
+          if (!hasLineOfSight(this.physics, pos, a, p.ball.body, CONFIG.anchor.rayMargin)) continue;
+          bestAD = d;
+          bestA = a;
+        }
+        if (bestA && bestAD < bestD - EPS) {
+          anchor = bestA;
+          target = null;
+          yarn = null;
+          bestD = bestAD;
+        }
+      }
+    }
+
+    return { target, yarn, anchor };
   }
 
-  private clearWindLink(p: ClientConnection) {
-    for (const q of this.clients) {
-      if (q.woundBy === p) q.woundBy = null;
+  private applyLinkConstraints() {
+    for (const p of this.clients) {
+      if (p.eliminated || p.held) continue;
+      if (p.anchorId !== null) {
+        const a = getAnchor(p.anchorId);
+        if (!a) {
+          this.breakAnchor(p);
+        } else {
+          applyAnchorConstraint(p.ball.body, a, p.anchorRope);
+        }
+      }
+    }
+
+    for (let i = 0; i < this.clients.length; i++) {
+      const p = this.clients[i];
+      const q = p.entangledWith;
+      if (p.eliminated || !q) {
+        if (p.entangledWith) this.breakEntangle(p);
+        continue;
+      }
+      if (q.eliminated || q.entangledWith !== p) {
+        this.breakEntangle(p);
+        continue;
+      }
+      const j = this.clients.indexOf(q);
+      if (j < 0 || i > j) continue;
+      if (p.held || q.held) {
+        this.breakEntangle(p);
+        continue;
+      }
+      applyEntangleConstraint(
+        p.ball.body,
+        p.ball.radius,
+        q.ball.body,
+        q.ball.radius,
+        CONFIG.entangle.maxGap,
+      );
     }
   }
 
-  /** 打断“正在缠绕 p”的那名玩家 */
-  private breakIncomingWind(p: ClientConnection) {
-    const attacker = p.woundBy;
-    if (!attacker) return;
-    attacker.casting = null;
-    this.clearWindLink(attacker);
+  private breakEntangle(p: ClientConnection) {
+    const q = p.entangledWith;
+    p.entangledWith = null;
+    if (!q) return;
+    if (q.entangledWith === p) q.entangledWith = null;
+    if (q.casting?.type === 'wind' && q.windLock?.target === p) {
+      q.casting = null;
+      q.windLock = null;
+    }
   }
 
-  private pushApart(a: ClientConnection, b: ClientConnection) {
-    const pa = a.ball.position;
-    const pb = b.ball.position;
-    let dx = pa.x - pb.x;
-    let dz = pa.z - pb.z;
-    const l = Math.hypot(dx, dz) || 1;
-    dx /= l;
-    dz /= l;
-    a.ball.body.applyImpulse({ x: dx * 10, y: 3, z: dz * 10 }, true);
-    b.ball.body.applyImpulse({ x: -dx * 10, y: 3, z: -dz * 10 }, true);
+  private breakAnchor(p: ClientConnection) {
+    p.anchorId = null;
+    p.anchorRope = 0;
+  }
+
+  private breakAllLinks(p: ClientConnection) {
+    this.breakEntangle(p);
+    this.breakAnchor(p);
+  }
+
+  private cancelIncomingWind(p: ClientConnection) {
+    for (const q of this.clients) {
+      if (q.casting?.type === 'wind' && q.windLock?.target === p) {
+        q.casting = null;
+        q.windLock = null;
+      }
+    }
   }
 
   private fixStuck(dt: number) {
@@ -575,6 +776,7 @@ export class GameRoom {
 
         const lost = small.ball.takeOuterStrand(false);
         if (lost <= 0) continue;
+        if (small.anchorId !== null) this.breakAnchor(small);
 
         a.bumpCd = CONFIG.match.bumpCooldown;
         b.bumpCd = CONFIG.match.bumpCooldown;
@@ -584,67 +786,6 @@ export class GameRoom {
           'warning',
         );
       }
-    }
-  }
-
-  /** 未被缠住时按「断开」：猫近丢线团诱饵，猫远在原地布绊线 */
-  private tryTease(p: ClientConnection, mode: 'decoy' | 'trap') {
-    if (p.eliminated) return;
-    const spent = p.ball.spendYarn(CONFIG.tease.cost);
-    if (spent < CONFIG.tease.cost - 1e-3) {
-      this.toast('至少留 2 根毛线才能甩线', 'info', p.playerId);
-      return;
-    }
-    const pos = p.ball.position;
-
-    if (mode === 'trap') {
-      p.teaseCd = CONFIG.tease.cooldown;
-      this.traps.push({ id: this.nextTeaseId++, x: pos.x, z: pos.z, life: CONFIG.tease.trapLife });
-      this.toast('在原地布下绊线', 'success', p.playerId);
-      return;
-    }
-
-    // 诱饵由「断开」触发，共用断开的冷却
-    p.cds.cut = CONFIG.tease.cooldown;
-    const catPos = this.cat.position;
-    const dx = pos.x - catPos.x;
-    const dz = pos.z - catPos.z;
-    const l = Math.hypot(dx, dz) || 1;
-    let tx = clamp(pos.x + (dx / l) * CONFIG.tease.decoyDist, 0.7, CONFIG.world.width - 0.7);
-    let tz = clamp(pos.z + (dz / l) * CONFIG.tease.decoyDist, 0.7, CONFIG.world.depth - 0.7);
-    if (!this.room.isFree(tx, tz, 0.25)) {
-      tx = pos.x;
-      tz = pos.z;
-    }
-    // 被猫抓住时丢诱饵可以，但猫正忙着玩你，不会被吸引
-    if (!p.held) this.cat.lure(tx, tz);
-    this.decoys.push({ id: this.nextTeaseId++, x: tx, z: tz, life: CONFIG.tease.decoyLife });
-    this.toast(
-      p.held ? '丢出线团，但猫正按着你，不为所动' : '丢出线团，猫被吸引住了！',
-      p.held ? 'info' : 'success',
-      p.playerId,
-    );
-  }
-
-  private updateTeaseObjects(dt: number) {
-    const catPos = this.cat.position;
-    for (let i = this.traps.length - 1; i >= 0; i--) {
-      const t = this.traps[i];
-      t.life -= dt;
-      if (t.life <= 0) {
-        this.traps.splice(i, 1);
-        continue;
-      }
-      if (this.cat.state === 'PLAY') continue;
-      if (Math.hypot(catPos.x - t.x, catPos.z - t.z) < CONFIG.tease.trapRadius) {
-        this.cat.snare();
-        this.traps.splice(i, 1);
-        this.toast('猫被绊线缠住了！', 'warning');
-      }
-    }
-    for (let i = this.decoys.length - 1; i >= 0; i--) {
-      this.decoys[i].life -= dt;
-      if (this.decoys[i].life <= 0) this.decoys.splice(i, 1);
     }
   }
 
@@ -670,13 +811,13 @@ export class GameRoom {
 
   private eliminate(p: ClientConnection) {
     if (p.eliminated) return;
-    this.breakIncomingWind(p);
-    this.clearWindLink(p);
+    this.breakAllLinks(p);
+    this.cancelIncomingWind(p);
     p.lastPosition = { ...p.ball.position };
     p.eliminated = true;
     p.held = false;
     p.casting = null;
-    p.woundBy = null;
+    p.windLock = null;
     p.exposed = false;
     p.ball.destroy();
     this.toast(`${p.name} 的毛线被抢空，出局`, 'warning');
@@ -711,8 +852,6 @@ export class GameRoom {
       cat: this.cat.snapshot(),
       yarns: this.yarns.snapshots(),
       mopDown: this.room.mopDown,
-      traps: this.traps.map((t) => ({ id: t.id, x: t.x, z: t.z })),
-      decoys: this.decoys.map((d) => ({ id: d.id, x: d.x, z: d.z })),
     };
     this.broadcast(snapshot);
   }
@@ -734,6 +873,7 @@ export class GameRoom {
         vz: vel.z,
         yarn: c.ball.yarn,
         strandCount: c.ball.strands.length,
+        lastStrand: c.ball.lastStrandLen,
         diameter: c.ball.diameter,
         exposed: c.exposed,
         held: c.held,
@@ -741,10 +881,25 @@ export class GameRoom {
         ack: c.ackedSeq,
         stun: c.stun,
         cooldowns: { ...c.cds },
-        teaseCd: c.teaseCd,
         casting: c.casting ? { type: c.casting.type, progress: Math.min(1, c.casting.t / SKILL_CAST[c.casting.type]) } : null,
+        entangledWith: c.entangledWith ? c.entangledWith.playerId : null,
+        anchorId: c.anchorId,
+        anchorRope: c.anchorRope,
+        windHint: this.buildWindHint(c),
       };
     });
+  }
+
+  /** 与 findWindTarget 使用相同优先级，为客户端提供最优先目标提示 */
+  private buildWindHint(c: ClientConnection): WindHint | null {
+    if (c.eliminated || c.held || c.stun > 0 || c.casting || c.anchorId !== null || c.cds.wind > 0) {
+      return null;
+    }
+    const info = this.findWindTarget(c);
+    if (info.target) return { kind: 'player', id: info.target.playerId };
+    if (info.yarn) return { kind: 'yarn', id: info.yarn.id, len: info.yarn.len };
+    if (info.anchor) return { kind: 'anchor', id: info.anchor.id };
+    return null;
   }
 
   private endMatch(reason: 'time' | 'last') {

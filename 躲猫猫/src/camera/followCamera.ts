@@ -23,10 +23,11 @@ export class FollowCamera {
       target.z + Math.cos(yaw) * cosP * dist,
     );
 
-    // 别穿到房间外面去
+    // 别穿到房间外面去；高台上也不越过墙顶
     this.desired.x = THREE.MathUtils.clamp(this.desired.x, 0.35, W - 0.35);
     this.desired.z = THREE.MathUtils.clamp(this.desired.z, 0.35, D - 0.35);
     this.desired.y = Math.max(this.desired.y, 0.55);
+    this.desired.y = Math.min(this.desired.y, CONFIG.world.wallHeight - 0.15);
 
     this.targetLook.set(target.x, target.y + radius * 0.4, target.z);
 

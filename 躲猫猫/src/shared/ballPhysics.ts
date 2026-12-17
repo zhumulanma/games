@@ -14,6 +14,7 @@ export interface PlayerInput {
   moveY: number;
   yaw: number;
   tighten: boolean;
+  relax: boolean;
   wind: boolean;
   cut: boolean;
 }
@@ -51,6 +52,11 @@ export class BallPhysics {
 
   get diameter(): number {
     return this._diameter;
+  }
+
+  /** 队列最后一条（最外层）毛线的长度 */
+  get lastStrandLen(): number {
+    return this.strands.length > 0 ? this.strands[this.strands.length - 1] : 0;
   }
 
   get radius(): number {
@@ -193,12 +199,12 @@ export class BallPhysics {
   }
 
   /** 应用输入并更新物理 */
-  update(dt: number, input: PlayerInput, castingSlow = false) {
+  update(dt: number, input: PlayerInput, speedScale = 1, airControl?: number) {
     if (this.held || this.destroyed) return;
 
     const v = this.body.linvel();
     const grounded = this.isGrounded();
-    const maxS = maxSpeedOf(this.diameter) * (castingSlow ? CONFIG.exposure.castingMoveScale : 1);
+    const maxS = maxSpeedOf(this.diameter) * speedScale;
     const speedSq = v.x * v.x + v.z * v.z;
 
     // 计算期望方向（世界空间）
@@ -213,7 +219,8 @@ export class BallPhysics {
       let dx = (wishX / wishLen) * maxS * strength - v.x;
       let dz = (wishZ / wishLen) * maxS * strength - v.z;
       const d = Math.hypot(dx, dz);
-      const maxDv = CONFIG.ball.accel * (grounded ? 1 : CONFIG.ball.airControl) * dt;
+      const airFactor = airControl ?? CONFIG.ball.airControl;
+      const maxDv = CONFIG.ball.accel * (grounded ? 1 : airFactor) * dt;
       if (d > maxDv) {
         const k = maxDv / d;
         dx *= k;

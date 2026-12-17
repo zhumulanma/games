@@ -1,6 +1,6 @@
 /** 局域网客户端与服务端共享协议 */
 
-export type SkillType = 'tighten' | 'wind' | 'cut';
+export type SkillType = 'tighten' | 'relax' | 'wind' | 'cut';
 export type MatchPhase = 'lobby' | 'running' | 'ended';
 
 export interface JoinMessage {
@@ -20,8 +20,6 @@ export interface InputMessage {
   moveY: number;
   yaw: number;
   skills: Record<SkillType, boolean>;
-  /** 甩线：原地布绊线（「断开」未受困时的诱饵也走 skills.cut） */
-  trap?: boolean;
 }
 
 export interface WelcomeMessage {
@@ -36,8 +34,6 @@ export interface WelcomeMessage {
   yarns: YarnSnapshot[];
   cat: CatSnapshot;
   mopDown: boolean;
-  traps: TeaseSnapshot[];
-  decoys: TeaseSnapshot[];
 }
 
 export interface SnapshotMessage {
@@ -50,8 +46,6 @@ export interface SnapshotMessage {
   cat: CatSnapshot;
   yarns: YarnSnapshot[];
   mopDown: boolean;
-  traps: TeaseSnapshot[];
-  decoys: TeaseSnapshot[];
 }
 
 export interface EventMessage {
@@ -71,6 +65,13 @@ export interface ErrorMessage {
   message: string;
 }
 
+/** 当前最优先的可缠绕目标提示 */
+export interface WindHint {
+  kind: 'player' | 'yarn' | 'anchor';
+  id: number;
+  len?: number;
+}
+
 export interface PlayerSnapshot {
   id: number;
   name: string;
@@ -83,6 +84,8 @@ export interface PlayerSnapshot {
   vz: number;
   yarn: number;
   strandCount: number;
+  /** 毛线队列最后一条（最外层）的长度 */
+  lastStrand: number;
   diameter: number;
   exposed: boolean;
   held: boolean;
@@ -90,8 +93,13 @@ export interface PlayerSnapshot {
   ack: number;
   stun: number;
   cooldowns: Record<SkillType, number>;
-  teaseCd: number;
   casting: { type: SkillType; progress: number } | null;
+  /** 当前缠绕的玩家 ID */
+  entangledWith: number | null;
+  /** 当前连接的挂点 ID 与剩余绳长 */
+  anchorId: number | null;
+  anchorRope: number;
+  windHint: WindHint | null;
 }
 
 export interface CatSnapshot {
@@ -101,6 +109,8 @@ export interface CatSnapshot {
   yaw: number;
   state: 'PATROL' | 'CHASE' | 'POUNCE' | 'PLAY';
   targetId?: number;
+  /** 腾空阶段（跳跃），用于联机播放跳跃姿态与音效 */
+  airborne?: boolean;
 }
 
 export interface YarnSnapshot {
@@ -110,13 +120,6 @@ export interface YarnSnapshot {
   z: number;
   len: number;
   active: boolean;
-}
-
-/** 玩家甩出的线团 / 布下的绊线（同步给所有客户端显示） */
-export interface TeaseSnapshot {
-  id: number;
-  x: number;
-  z: number;
 }
 
 export interface PlayerRanking {

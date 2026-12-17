@@ -14,6 +14,9 @@ import type {
 } from '../shared/protocol';
 import type { NetworkClient } from './network';
 import { BallView, CatView, createYarnView } from './views';
+import { anchorName, getAnchor } from '../shared/anchors';
+import { applyAnchorConstraint, applyEntangleConstraint } from '../shared/tether';
+import { TargetHighlight } from '../player/targetHighlight';
 import { music } from '../audio/music';
 import { catVoice } from '../audio/catVoice';
 
@@ -47,8 +50,6 @@ function fromWelcome(welcome: WelcomeMessage): SnapshotMessage {
     cat: welcome.cat,
     yarns: welcome.yarns,
     mopDown: welcome.mopDown,
-    traps: welcome.traps,
-    decoys: welcome.decoys,
   };
 }
 
@@ -71,8 +72,8 @@ export class MultiplayerGame {
   private readonly views = new Map<number, BallView>();
   private readonly remoteBodies = new Map<number, RemoteBody>();
   private readonly yarnViews = new Map<number, THREE.Group>();
-  private readonly trapViews = new Map<number, THREE.Mesh>();
-  private readonly decoyViews = new Map<number, THREE.Mesh>();
+  private readonly linkLines = new Map<string, THREE.Line>();
+  private readonly targetHighlight: TargetHighlight;
   private readonly frames: TimedSnapshot[] = [];
   private readonly predictionOffset = new THREE.Vector3();
   private readonly toasts: { text: string; life: number }[] = [];
@@ -84,6 +85,7 @@ export class MultiplayerGame {
   private accumulator = 0;
   private lastTime = performance.now();
   private ended = false;
+  private windHintLabel: string | null = null;
   private fps = 60;
   private fpsFrames = 0;
   private fpsTimer = 0;
@@ -111,6 +113,7 @@ export class MultiplayerGame {
     this.world.timestep = DT;
     this.room = new Room(this.world, this.scene);
     this.catView = new CatView(this.scene);
+    this.targetHighlight = new TargetHighlight(this.scene);
     this.catBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
     this.world.createCollider(RAPIER.ColliderDesc.capsule(0.18, 0.18).setFriction(0.6), this.catBody);
 
@@ -167,7 +170,6 @@ export class MultiplayerGame {
     while (this.frames.length > 30) this.frames.shift();
     this.syncPlayers(snapshot.players);
     this.syncYarns(snapshot);
-    this.syncTease(snapshot);
 
     const self = snapshot.players.find((p) => p.id === this.network.playerId);
     if (self) {
@@ -238,51 +240,6 @@ export class MultiplayerGame {
     }
   }
 
-  /** 同步其他玩家甩出的线团与布下的绊线 */
-  private syncTease(snapshot: SnapshotMessage) {
-    const traps = snapshot.traps ?? [];
-    const decoys = snapshot.decoys ?? [];
-    const trapIds = new Set(traps.map((t) => t.id));
-    for (const [id, view] of this.trapViews) {
-      if (trapIds.has(id)) continue;
-      this.scene.remove(view);
-      view.geometry.dispose();
-      (view.material as THREE.Material).dispose();
-      this.trapViews.delete(id);
-    }
-    for (const trap of traps) {
-      if (this.trapViews.has(trap.id)) continue;
-      const mesh = new THREE.Mesh(
-        new THREE.TorusGeometry(0.2, 0.018, 6, 18),
-        new THREE.MeshBasicMaterial({ color: 0xff5a6a, transparent: true, opacity: 0.8 }),
-      );
-      mesh.rotation.x = -Math.PI / 2;
-      mesh.position.set(trap.x, 0.03, trap.z);
-      this.trapViews.set(trap.id, mesh);
-      this.scene.add(mesh);
-    }
-
-    const decoyIds = new Set(decoys.map((d) => d.id));
-    for (const [id, view] of this.decoyViews) {
-      if (decoyIds.has(id)) continue;
-      this.scene.remove(view);
-      view.geometry.dispose();
-      (view.material as THREE.Material).dispose();
-      this.decoyViews.delete(id);
-    }
-    for (const decoy of decoys) {
-      if (this.decoyViews.has(decoy.id)) continue;
-      const mesh = new THREE.Mesh(
-        new THREE.SphereGeometry(0.09, 12, 10),
-        new THREE.MeshStandardMaterial({ color: 0xffd76a, roughness: 0.9 }),
-      );
-      mesh.position.set(decoy.x, 0.12, decoy.z);
-      mesh.castShadow = true;
-      this.decoyViews.set(decoy.id, mesh);
-      this.scene.add(mesh);
-    }
-  }
-
   /** 权威位置 + 未确认输入重放；视觉误差平滑衰减 */
   private reconcile(self: PlayerSnapshot) {
     if (!this.localBall) return;
@@ -294,9 +251,15 @@ export class MultiplayerGame {
     ball.setYarnTotal(self.yarn);
     ball.resetState(self, { x: self.vx, y: self.vy, z: self.vz }, self.held);
     if (!self.held && self.stun <= 0) {
+      const scale = Math.min(
+        self.casting ? CONFIG.exposure.castingMoveScale : 1,
+        self.entangledWith !== null ? CONFIG.entangle.moveScale : 1,
+      );
+      const airControl = self.anchorId !== null ? CONFIG.anchor.swingAirControl : undefined;
       for (const pending of this.pending) {
-        ball.update(DT, pending.input, !!self.casting);
+        ball.update(DT, pending.input, scale, airControl);
         this.world.step();
+        this.applyLocalLinks(self);
       }
     }
 
@@ -342,6 +305,7 @@ export class MultiplayerGame {
       moveY: this.controls.moveY,
       yaw: this.controls.yaw,
       tighten: this.hud.skillHeld.tighten || this.hud.tightenClicked,
+      relax: this.hud.skillHeld.relax,
       wind: this.hud.skillHeld.wind || this.hud.windClicked,
       cut: this.hud.skillHeld.cut || this.hud.cutClicked,
     };
@@ -351,10 +315,10 @@ export class MultiplayerGame {
       input.yaw,
       {
         tighten: input.tighten,
+        relax: input.relax,
         wind: input.wind,
         cut: input.cut,
       },
-      this.hud.trapHeld || this.hud.trapClicked,
     );
     this.hud.clearClicks();
     if (seq > 0) {
@@ -369,8 +333,36 @@ export class MultiplayerGame {
       this.world.step();
       return;
     }
-    this.localBall.update(DT, input, !!this.localState.casting);
+    const self = this.localState;
+    const scale = Math.min(
+      self.casting ? CONFIG.exposure.castingMoveScale : 1,
+      self.entangledWith !== null ? CONFIG.entangle.moveScale : 1,
+    );
+    const airControl = self.anchorId !== null ? CONFIG.anchor.swingAirControl : undefined;
+    this.localBall.update(DT, input, scale, airControl);
     this.world.step();
+    this.applyLocalLinks(self);
+  }
+
+  /** 本地预测同步挂点 / 缠绕约束 */
+  private applyLocalLinks(self: PlayerSnapshot) {
+    if (!this.localBall) return;
+    if (self.anchorId !== null && self.anchorRope > 0) {
+      const anchor = getAnchor(self.anchorId);
+      if (anchor) applyAnchorConstraint(this.localBall.body, anchor, self.anchorRope);
+    }
+    if (self.entangledWith !== null) {
+      const remote = this.remoteBodies.get(self.entangledWith);
+      if (remote) {
+        applyEntangleConstraint(
+          this.localBall.body,
+          this.localBall.radius,
+          remote.body,
+          remote.radius,
+          CONFIG.entangle.maxGap,
+        );
+      }
+    }
   }
 
   private syncKinematicBodies(sample: SnapshotMessage) {
@@ -465,6 +457,8 @@ export class MultiplayerGame {
       if (tp) catLook = new THREE.Vector3(tp.x, tp.y, tp.z);
     }
     this.catView.update(sample.cat, dt, catLook);
+    this.syncLinkVisuals(sample);
+    this.syncWindHint(sample, dt);
     if (cameraTarget) this.followCam.update(dt, cameraTarget, cameraRadius, this.controls.yaw, this.controls.pitch, cameraSpeed);
 
     // 紧张度：猫离自己越近、处于追击/扑击时越高
@@ -483,6 +477,114 @@ export class MultiplayerGame {
     while (this.frames.length > 2 && this.frames[0].receivedAt < now - 1000) this.frames.shift();
   }
 
+  /** 绘制其他玩家 / 自己的挂点与缠绕连线 */
+  private syncLinkVisuals(sample: SnapshotMessage) {
+    const positions = new Map<number, { x: number; y: number; z: number }>();
+    for (const p of sample.players) {
+      if (p.id === this.network.playerId && this.localBall) {
+        const lp = this.localBall.position;
+        positions.set(p.id, {
+          x: lp.x + this.predictionOffset.x,
+          y: lp.y + this.predictionOffset.y,
+          z: lp.z + this.predictionOffset.z,
+        });
+      } else {
+        positions.set(p.id, p);
+      }
+    }
+
+    const active = new Set<string>();
+    const drawLine = (key: string, a: { x: number; y: number; z: number }, b: { x: number; y: number; z: number }) => {
+      active.add(key);
+      let line = this.linkLines.get(key);
+      if (!line) {
+        line = new THREE.Line(
+          new THREE.BufferGeometry(),
+          new THREE.LineBasicMaterial({ color: 0xffd76a, transparent: true, opacity: 0.9 }),
+        );
+        line.frustumCulled = false;
+        this.linkLines.set(key, line);
+        this.scene.add(line);
+      }
+      line.geometry.setFromPoints([
+        new THREE.Vector3(a.x, a.y, a.z),
+        new THREE.Vector3(b.x, b.y, b.z),
+      ]);
+    };
+
+    for (const p of sample.players) {
+      if (p.eliminated) continue;
+      const pos = positions.get(p.id);
+      if (!pos) continue;
+      if (p.anchorId !== null) {
+        const anchor = getAnchor(p.anchorId);
+        if (anchor) drawLine(`a-${p.id}`, pos, anchor);
+      }
+      if (p.entangledWith !== null && p.id < p.entangledWith) {
+        const other = sample.players.find((q) => q.id === p.entangledWith);
+        if (other && !other.eliminated) {
+          const otherPos = positions.get(other.id);
+          if (otherPos) drawLine(`e-${p.id}-${other.id}`, pos, otherPos);
+        }
+      }
+    }
+
+    for (const [key, line] of this.linkLines) {
+      if (active.has(key)) continue;
+      this.scene.remove(line);
+      line.geometry.dispose();
+      (line.material as THREE.Material).dispose();
+      this.linkLines.delete(key);
+    }
+  }
+
+  /** 高亮服务端判定的最优先可缠绕目标 */
+  private syncWindHint(sample: SnapshotMessage, dt: number) {
+    this.targetHighlight.update(dt);
+    const self = this.localState;
+    const hint = self?.windHint ?? null;
+    if (!self || !hint) {
+      this.targetHighlight.hide();
+      this.windHintLabel = null;
+      return;
+    }
+
+    if (hint.kind === 'player') {
+      const target = sample.players.find((p) => p.id === hint.id);
+      if (!target || target.eliminated) {
+        this.targetHighlight.hide();
+        this.windHintLabel = null;
+        return;
+      }
+      const size = Math.max(0.85, target.diameter + 0.55);
+      this.targetHighlight.show(target.x, target.y, target.z, size, 0xff9f80);
+      const state = self.entangledWith === target.id ? '缠绕中' : '露出线头';
+      this.windHintLabel = `可缠绕：${target.name}（${state}）`;
+      return;
+    }
+
+    if (hint.kind === 'yarn') {
+      const yarn = sample.yarns.find((y) => y.id === hint.id);
+      if (!yarn) {
+        this.targetHighlight.hide();
+        this.windHintLabel = null;
+        return;
+      }
+      this.targetHighlight.show(yarn.x, yarn.y + 0.06, yarn.z, 0.65, 0x8fe3ff);
+      this.windHintLabel = `可缠绕：毛线 ${(hint.len ?? yarn.len).toFixed(1)} m`;
+      return;
+    }
+
+    const anchor = getAnchor(hint.id);
+    if (!anchor) {
+      this.targetHighlight.hide();
+      this.windHintLabel = null;
+      return;
+    }
+    this.targetHighlight.show(anchor.x, anchor.y, anchor.z, 0.55, 0xffd166);
+    this.windHintLabel = `可缠绕：${anchorName(anchor)}（末根 ${(self?.lastStrand ?? 0).toFixed(1)} m）`;
+  }
+
   private updateHUD(dt: number) {
     const self = this.localState;
     this.hud.setTimer(this.latest.timeLeft);
@@ -491,13 +593,22 @@ export class MultiplayerGame {
       const casting = self.casting
         ? { type: self.casting.type, t: self.casting.progress * CONFIG.skills[self.casting.type].cast }
         : null;
-      this.hud.setSkills(casting, self.cooldowns, self.exposed || self.held);
-      this.hud.setTrapCd(self.teaseCd);
-      this.hud.set(self.diameter, self.yarn, this.localBall?.speed ?? 0, this.fps, self.strandCount);
+      const cutUsable =
+        !self.eliminated &&
+        (self.exposed || self.entangledWith !== null || self.anchorId !== null);
+      this.hud.setSkills(casting, self.cooldowns, cutUsable, self.anchorId !== null);
+      this.hud.set(
+        self.diameter,
+        self.yarn,
+        this.localBall?.speed ?? 0,
+        this.fps,
+        self.strandCount,
+        self.lastStrand,
+      );
     } else {
-      this.hud.setSkills(null, { tighten: 0, wind: 0, cut: 0 }, false);
-      this.hud.setTrapCd(0);
+      this.hud.setSkills(null, { tighten: 0, relax: 0, wind: 0, cut: 0 }, false, false);
     }
+    this.hud.setWindTarget(this.windHintLabel);
     for (const toast of this.toasts) toast.life -= dt;
     while (this.toasts[0]?.life <= 0) this.toasts.shift();
     this.hud.setToasts(this.toasts);
