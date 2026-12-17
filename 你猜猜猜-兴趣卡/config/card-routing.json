@@ -1,0 +1,13 @@
+{
+  "version": 1,
+  "cardType": "post",
+  "cardData": {
+    "path": "/api/dy_card/data",
+    "routes": [],
+    "serviceDomain": "none"
+  },
+  "serverArtifacts": {
+    "serverFileEmpty": true,
+    "closedDomainServerFileEmpty": true
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "AppID": "tte8b49e0976c2c08e01",
+  "CardAppID": "tt3b4a4df7a53c130d22",
+  "PlanName": "个人页推荐 - 汽水推理四回合挑战",
+  "TemplateType": 5,
+  "TemplateStyleType": 6,
+  "DataFetchMode": "dynamic",
+  "CardBackgroundUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/2c1252390a03.png",
+  "BgMusicUrl": "https://lf-aihub.douyinvod.com/obj/developer/card_7720162862051805967_ext/189b2a137da7.mp3",
+  "BgmConfig": {
+    "auto_play": true,
+    "landing_behavior": "pause",
+    "bgm_ducking_volume": 0.2
+  },
+  "Button": "开始推理",
+  "RecommendReasonPrefix": "汽水",
+  "RecommendReasonSuffix": "推理局",
+  "PrimaryColor": "#06233d",
+  "ContentInfoList": [
+    {
+      "PageIndex": "pages/index/index",
+      "PageURL": "https://m.zjbyte.net/share/douyin/?token=ODQwNTI1RkVCNkQxNzZqdmhrb2Vp&share_channel=copy"
+    }
+  ]
+}

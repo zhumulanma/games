@@ -1,0 +1,47 @@
+page {
+  height: 100%;
+}
+
+:root {
+  font-size: 16px !important;
+  --text-primary: #f4f7ff;
+  --text-secondary: rgba(232, 240, 255, 0.78);
+  --text-tertiary: rgba(210, 224, 248, 0.6);
+  --text-quaternary: rgba(210, 224, 248, 0.45);
+  --text-disabled: rgba(200, 214, 240, 0.32);
+  --text-inverse: #2a1403;
+  --line-primary: rgba(255, 180, 84, 0.75);
+  --line-default: rgba(148, 180, 230, 0.26);
+  --line-subtle: rgba(148, 180, 230, 0.14);
+  --bg-primary: rgba(255, 180, 84, 0.18);
+  --bg-default: rgba(255, 255, 255, 0.07);
+  --bg-subtle: rgba(255, 255, 255, 0.045);
+  --item-bg: rgba(17, 29, 54, 0.92);
+  --item-border: rgba(148, 180, 230, 0.28);
+  --item-text: #f4f7ff;
+  --item-selected-bg: rgba(255, 180, 84, 0.2);
+  --item-selected-border: #ffb454;
+  --item-selected-text: #fff2dc;
+  --result-bg: rgba(7, 16, 30, 0.72);
+  --result-border: rgba(78, 205, 196, 0.5);
+  --status-warning: #ffb454;
+  --status-success: #58d68d;
+  --status-info: #4ecdc4;
+  --status-error: #ff6b7a;
+  --status-success-bg: rgba(88, 214, 141, 0.18);
+  --status-success-border: rgba(88, 214, 141, 0.6);
+  --status-error-bg: rgba(255, 107, 122, 0.16);
+  --status-error-border: rgba(255, 107, 122, 0.55);
+  --widget-bg: rgba(9, 15, 30, 0.94);
+  --widget-border: rgba(120, 190, 255, 0.22);
+  --widget-shadow: 0 6.4vh 14.9vh rgba(0, 0, 0, 0.45);
+  --cta-bg: #ffb454;
+  --cta-fg: #2a1403;
+  --space-sm: 0.25rem;
+  --space-lg: 0.5rem;
+  --space-xl: 0.75rem;
+  --space-2xl: 1rem;
+  --radius-lg: 0.5rem;
+  --radius-xl: 0.75rem;
+  --radius-full: 999px;
+}

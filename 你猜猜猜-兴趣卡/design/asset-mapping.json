@@ -1,0 +1,60 @@
+{
+  "version": 1,
+  "assets": {
+    "bg-lab": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/2c1252390a03.png",
+      "ratio": "9:16",
+      "usage": "Feed 卡整张 9:16 背景图（CardBackgroundUrl），主色 #06233d"
+    },
+    "key-art": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/imagex-q75/10375a14f038.jpg",
+      "ratio": "4:3",
+      "usage": "落地页首屏主视觉；兴趣卡初始态反馈区缩略主视觉"
+    },
+    "crate-open": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/imagex-q75/0d7e49675c7d.jpg",
+      "ratio": "1:1",
+      "usage": "空箱开箱图（箱内不含汽水罐）：兴趣卡结果态媒体区；落地页回合通过/通关揭晓图，真实顺序由 can-* 罐图呈现"
+    },
+    "crate-closed": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/imagex-q75/9c1aa481702f.jpg",
+      "ratio": "1:1",
+      "usage": "待打开的红漆封闭神秘箱：兴趣卡对局中右侧箱子展示区（封存阶段，等待开箱）"
+    },
+    "can-cola": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/89aefb3507fb.png",
+      "ratio": "1:1",
+      "usage": "经典可乐罐可点击棋子（卡面与落地页共用）"
+    },
+    "can-lemon": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/b3700af81b57.png",
+      "ratio": "1:1",
+      "usage": "柠檬苏打罐可点击棋子（卡面与落地页共用）"
+    },
+    "can-soda": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/df476ba518a5.png",
+      "ratio": "1:1",
+      "usage": "蓝莓汽水罐可点击棋子（卡面与落地页共用）"
+    },
+    "can-grape": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/77b8ef6542a6.png",
+      "ratio": "1:1",
+      "usage": "葡萄气泡罐可点击棋子（卡面与落地页共用）"
+    },
+    "can-peach": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/85516776fa39.png",
+      "ratio": "1:1",
+      "usage": "蜜桃气泡罐可点击棋子（卡面与落地页共用）"
+    },
+    "can-lime": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/12e77680209f.png",
+      "ratio": "1:1",
+      "usage": "青柠罐头可点击棋子（卡面与落地页共用）"
+    },
+    "app-icon": {
+      "platformUrl": "https://lf-aihub.douyinpic.com/obj/developer/card_7720162862051805967_ext/5af1d9b3b82b.png",
+      "ratio": "1:1",
+      "usage": "基础信息应用图标（appIcon）"
+    }
+  }
+}
