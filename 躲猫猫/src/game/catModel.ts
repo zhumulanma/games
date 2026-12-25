@@ -1,7 +1,17 @@
 import * as THREE from 'three';
 import { clamp } from '../config';
 
-export type CatAnimState = 'PATROL' | 'CHASE' | 'POUNCE' | 'PLAY' | 'RETREAT';
+export type CatAnimState =
+  | 'PATROL'
+  | 'INVESTIGATE'
+  | 'CHASE'
+  | 'POUNCE'
+  | 'PLAY'
+  | 'RETREAT'
+  | 'DODGE'
+  | 'GO_SLEEP'
+  | 'SLEEP'
+  | 'STUNNED';
 
 export interface CatAnimInput {
   state: CatAnimState;
@@ -47,6 +57,10 @@ export class CatModel {
   private readonly mouth: THREE.Mesh;
   private readonly chin: THREE.Mesh;
   private readonly chinY: number;
+  /** 睡眠时头顶漂浮的 Zzz */
+  private readonly sleepFx: THREE.Sprite;
+  /** 眩晕时头顶旋转的星星 */
+  private readonly stunFx: THREE.Group;
 
   private time = 0;
   private gait = 0;
@@ -348,6 +362,24 @@ export class CatModel {
     tip.position.y = 0.048;
     tip.castShadow = true;
     parent.add(tip);
+
+    // ---------- 睡眠 / 眩晕指示 ----------
+    this.sleepFx = makeTextSprite('Zzz', '#eaf4ff', 0.7, 0.44);
+    this.sleepFx.position.set(0.24, 0.9, 0);
+    this.group.add(this.sleepFx);
+
+    this.stunFx = new THREE.Group();
+    const starMat = new THREE.MeshBasicMaterial({ color: 0xffe066 });
+    for (let i = 0; i < 3; i++) {
+      const star = new THREE.Mesh(new THREE.OctahedronGeometry(0.055, 0), starMat);
+      const a = (i / 3) * Math.PI * 2;
+      star.position.set(Math.cos(a) * 0.2, 0, Math.sin(a) * 0.2);
+      star.scale.set(1, 1.35, 1);
+      this.stunFx.add(star);
+    }
+    this.stunFx.position.set(0, 0.95, 0);
+    this.stunFx.visible = false;
+    this.group.add(this.stunFx);
   }
 
   private sphere(
@@ -388,6 +420,8 @@ export class CatModel {
     if (speed > 0.08) this.gait += dt * (5.5 + move * 8.5);
     else this.gait += dt * 1.2;
 
+    const sleeping = s.state === 'SLEEP';
+    const stunned = s.state === 'STUNNED';
     let bodyY = Math.sin(this.time * 2.4) * 0.004;
     let pitch = 0;
     let roll = 0;
@@ -441,12 +475,44 @@ export class CatModel {
       headBiasZ = Math.sin(this.time * 5.5) * 0.16;
       headBiasX = 0.12;
     } else if (s.state === 'RETREAT') {
-      bodyY -= 0.02;
-      headBiasX = -0.05;
+      // 玩腻了：低着头、不耐烦地左右甩头走开
+      bodyY -= 0.025;
+      headBiasX = -0.1;
+      headBiasZ = Math.sin(this.time * 8.5) * 0.2 * Math.min(1, 0.45 + move);
+      roll += Math.sin(this.time * 5.5) * 0.025;
+      pitch += 0.02;
+    } else if (s.state === 'DODGE') {
+      // 受惊闪避：压低身体、惊慌甩头，贴着地面快速横移
+      bodyY -= 0.06;
+      pitch += 0.05;
+      headBiasX = -0.06;
+      headBiasZ = Math.sin(this.time * 9) * 0.12;
     } else if (s.state === 'CHASE') {
       headBiasX = -0.04;
       // 高速奔跑时身体前后起伏
       pitch += Math.sin(this.gait * 2) * 0.03 * move;
+    } else if (s.state === 'SLEEP') {
+      // 蜷缩趴卧：四肢收在身下，缓慢呼吸
+      const breath = Math.sin(this.time * 1.6);
+      bodyY -= 0.082 - breath * 0.006;
+      pitch += 0.05;
+      roll += breath * 0.012;
+      headBiasX = 0.16;
+      headBiasZ = 0.16;
+      this.setLeg(0, 0.58, 1.5);
+      this.setLeg(1, 0.58, 1.5);
+      this.setLeg(2, 0.16, 0.32);
+      this.setLeg(3, 0.16, 0.32);
+    } else if (s.state === 'STUNNED') {
+      // 侧倒晕厥，四肢松开
+      bodyY -= 0.15;
+      roll += 1.12;
+      headBiasX = 0.08;
+      headBiasZ = 0.25 + Math.sin(this.time * 7) * 0.06;
+      this.setLeg(0, 0.32, 0.55);
+      this.setLeg(1, 0.42, 0.65);
+      this.setLeg(2, 0.12, 0.4);
+      this.setLeg(3, 0.2, 0.5);
     }
 
     // 跳跃/攀爬腾空：四肢伸展
@@ -507,8 +573,10 @@ export class CatModel {
       this.nextTwitch = 2 + Math.random() * 4.5;
     }
     this.twitchT = Math.max(0, this.twitchT - dt);
-    const tw = this.twitchT > 0 ? Math.sin((0.24 - this.twitchT) * 42) * 0.18 : 0;
-    const back = alert ? 0.32 : 0;
+    const tw = this.twitchT > 0 ? Math.sin((0.24 - this.twitchT) * 42) * 0.18 * (sleeping ? 0.25 : 1) : 0;
+    const annoyed = s.state === 'RETREAT';
+    const dodging = s.state === 'DODGE';
+    const back = sleeping ? 0.02 : stunned ? 0.22 : dodging ? 0.36 : alert ? 0.32 : annoyed ? 0.26 : 0;
     this.ears[0].rotation.z = 0.18 + tw + shake * 0.7;
     this.ears[1].rotation.z = -0.18 - tw - shake * 0.7;
     this.ears[0].rotation.x = back;
@@ -521,29 +589,95 @@ export class CatModel {
     }
     this.blinkT = Math.max(0, this.blinkT - dt);
     const blinkU = this.blinkT > 0 ? this.blinkT / 0.14 : 0;
-    const eyeScale = 1 - Math.sin(blinkU * Math.PI) * 0.92;
+    let eyeScale = 1 - Math.sin(blinkU * Math.PI) * 0.92;
+    if (sleeping) eyeScale = 0.06;
+    else if (stunned) eyeScale = 0.24;
     this.eyes[0].scale.y = eyeScale;
     this.eyes[1].scale.y = eyeScale;
 
-    const focusTarget = alert ? 1 : s.state === 'PLAY' ? 0.45 : 0;
+    const focusTarget = alert ? 1 : s.state === 'PLAY' ? 0.45 : s.state === 'INVESTIGATE' ? 0.55 : 0;
     this.focus += (focusTarget - this.focus) * Math.min(1, dt * 4);
     for (const p of this.pupils) p.scale.x = 0.62 + this.focus * 0.7;
     this.irisMat.emissiveIntensity = 0.16 + this.focus * 0.55;
 
     // ---------- 尾巴：根部抬起，其余各节逐节上卷并带相位差地摆动 ----------
     const lashing = s.state === 'POUNCE' && s.pouncePhase === 'windup';
-    const tailUp = s.state === 'CHASE' ? -1.38 : s.state === 'RETREAT' ? -1.68 : -1.15;
-    const swayAmp = lashing ? 0.34 : s.state === 'PLAY' ? 0.42 : alert ? 0.12 : 0.2;
-    const speedFreq = lashing ? 13 : s.state === 'PLAY' ? 7.5 : 1.7;
+    let tailUp = s.state === 'CHASE' ? -1.38 : s.state === 'RETREAT' ? -1.68 : -1.15;
+    let swayAmp = lashing ? 0.34 : s.state === 'PLAY' ? 0.42 : alert ? 0.12 : 0.2;
+    let speedFreq = lashing ? 13 : s.state === 'PLAY' ? 7.5 : 1.7;
+    if (sleeping) {
+      tailUp = -2.15;
+      swayAmp = 0.035;
+      speedFreq = 0.8;
+    } else if (stunned) {
+      tailUp = -0.35;
+      swayAmp = 0.05;
+      speedFreq = 1.1;
+    } else if (s.state === 'RETREAT') {
+      // 厌烦时尾巴不耐烦地快速甩动
+      tailUp = -1.5;
+      swayAmp = 0.34;
+      speedFreq = 5.2;
+    } else if (s.state === 'DODGE') {
+      // 受惊时夹紧尾巴小幅快速摆动
+      tailUp = -1.95;
+      swayAmp = 0.18;
+      speedFreq = 8.5;
+    }
     const last = this.tail.length - 1;
     this.tail[0].rotation.x = tailUp + (s.state === 'PLAY' ? -0.08 : 0);
     this.tail[0].rotation.z = Math.sin(this.time * speedFreq) * swayAmp;
     for (let i = 1; i <= last; i++) {
       const u = i / last;
-      this.tail[i].rotation.x = 0.07 + u * 0.12 + Math.sin(this.time * (2.3 + i * 0.3)) * 0.02;
+      const curl = sleeping ? 0.2 : stunned ? 0.06 : 0.07;
+      this.tail[i].rotation.x = curl + u * 0.12 + Math.sin(this.time * (2.3 + i * 0.3)) * 0.02;
       this.tail[i].rotation.z = Math.sin(this.time * speedFreq - i * 0.6) * swayAmp * (1 + u * 0.9);
     }
+
+    // ---------- 睡眠 / 眩晕指示动画 ----------
+    this.sleepFx.visible = sleeping;
+    if (sleeping) {
+      const cycle = (this.time % 2.6) / 2.6;
+      this.sleepFx.position.set(0.24 + cycle * 0.08, 0.86 + cycle * 0.22, 0.02);
+      const mat = this.sleepFx.material as THREE.SpriteMaterial;
+      mat.opacity = Math.sin(Math.min(1, cycle * 2.2) * Math.PI * 0.5) * (1 - cycle * 0.8);
+    }
+    this.stunFx.visible = stunned;
+    if (stunned) {
+      this.stunFx.rotation.y = this.time * 3.4;
+      this.stunFx.position.y = 0.82 + Math.sin(this.time * 5) * 0.035;
+      const s = 0.9 + Math.sin(this.time * 8) * 0.08;
+      this.stunFx.scale.setScalar(s);
+    }
   }
+}
+
+/** 生成一张始终面向相机的文字贴图精灵 */
+function makeTextSprite(text: string, color: string, width: number, height: number): THREE.Sprite {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 160;
+  const ctx = canvas.getContext('2d')!;
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.font = '800 108px "Arial Rounded MT Bold", "Arial", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = 'rgba(0, 0, 0, 0.65)';
+  ctx.shadowBlur = 14;
+  ctx.fillStyle = color;
+  ctx.fillText(text, canvas.width / 2, canvas.height / 2 + 4);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  const material = new THREE.SpriteMaterial({
+    map: tex,
+    transparent: true,
+    depthWrite: false,
+    opacity: 0.95,
+  });
+  const sprite = new THREE.Sprite(material);
+  sprite.scale.set(width, height, 1);
+  sprite.visible = false;
+  return sprite;
 }
 
 /** 圆角三角形的薄耳片，正面朝 +Z */
@@ -571,7 +705,7 @@ function makeEarGeometry(width: number, height: number, depth: number): THREE.Ex
 }
 
 /** 腿与尾巴用的环纹贴图：虎斑环绕肢体，毛流顺着肢体方向 */
-function makeLimbTexture(): THREE.CanvasTexture {
+function makeLimbTexture(): THREE.Texture {
   const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -627,7 +761,7 @@ function makeLimbTexture(): THREE.CanvasTexture {
 }
 
 /** 生成带毛流与虎斑的程序化贴图：背深腹浅，条纹自脊背向下渐隐 */
-function makeFurTexture(): THREE.CanvasTexture {
+function makeFurTexture(): THREE.Texture {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;
@@ -750,7 +884,7 @@ function projectTorsoUV(mesh: THREE.Mesh): void {
 }
 
 /** 躯干贴图：画布上下两端对应腹部（浅），中间对应脊背（深），虎斑自脊背向两侧渐隐 */
-function makeTorsoTexture(): THREE.CanvasTexture {
+function makeTorsoTexture(): THREE.Texture {
   const size = 256;
   const canvas = document.createElement('canvas');
   canvas.width = size;

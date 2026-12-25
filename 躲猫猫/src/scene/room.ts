@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CONFIG } from '../config';
+import { SOLO } from '../config.solo';
 import { ANCHORS, type AnchorDef } from '../shared/anchors';
 import { BRIDGES, NEW_FURNITURE, RAMPS, type FurnitureDef } from '../shared/sceneLayout';
 import { tierForTop, weightedPickPlatform, type StaticPlatform } from '../shared/surfaces';
@@ -28,6 +29,13 @@ export class Room {
     new THREE.Vector3(9.0, 0.32, 13.2),
   ];
 
+  /** 猫窝休息点（与玩家出生点错开，均在空地） */
+  readonly catRestSpots: THREE.Vector3[] = [
+    new THREE.Vector3(15.6, 0, 2.6),
+    new THREE.Vector3(3.0, 0, 11.6),
+    new THREE.Vector3(16.6, 0, 12.6),
+  ];
+
   private readonly blocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
   /** 猫不能走的区域：家具 + 斜坡 + 拖把底座 */
   private readonly catBlocked: { x0: number; z0: number; x1: number; z1: number }[] = [];
@@ -35,6 +43,12 @@ export class Room {
   private readonly platforms: StaticPlatform[] = [];
   private nextPlatformId = 1;
   private readonly mats = new Map<string, THREE.MeshStandardMaterial>();
+  /** 四面墙独立材质：玩家贴墙时淡出相机外侧的墙，避免遮挡视线 */
+  private readonly walls: {
+    mesh: THREE.Mesh;
+    mat: THREE.MeshStandardMaterial;
+    side: 'north' | 'south' | 'west' | 'east';
+  }[] = [];
 
   constructor(
     private readonly world: RAPIER.World,
@@ -321,7 +335,7 @@ export class Room {
     }
   }
 
-  /** 家具外观细节（无碰撞，仅单机/联机共用的主体碰撞之外的装饰） */
+  /** 家具外观细节（无碰撞，仅作主体碰撞之外的装饰） */
   private addFurnitureDetails(f: FurnitureDef) {
     const trim = this.material(f.trim, 0.85);
     const handle = this.material(0x3c3a37, 0.4);
@@ -381,10 +395,10 @@ export class Room {
 
     // ---------- 四面墙 ----------
     const wallColor = 0xe3dccf;
-    this.box(W / 2, H / 2, -0.1, W + 0.4, H, 0.2, wallColor);
-    this.box(W / 2, H / 2, D + 0.1, W + 0.4, H, 0.2, wallColor);
-    this.box(-0.1, H / 2, D / 2, 0.2, H, D + 0.4, wallColor);
-    this.box(W + 0.1, H / 2, D / 2, 0.2, H, D + 0.4, wallColor);
+    this.addWall(W / 2, H / 2, -0.1, W + 0.4, H, 0.2, wallColor, 'north');
+    this.addWall(W / 2, H / 2, D + 0.1, W + 0.4, H, 0.2, wallColor, 'south');
+    this.addWall(-0.1, H / 2, D / 2, 0.2, H, D + 0.4, wallColor, 'west');
+    this.addWall(W + 0.1, H / 2, D / 2, 0.2, H, D + 0.4, wallColor, 'east');
 
     // ---------- 沙发 A：靠背朝 +z，座面顶 0.90 m ----------
     this.sofa(4.0, 8.6, 1);
@@ -429,6 +443,83 @@ export class Room {
 
     // ---------- 可缠绕挂点：壁灯、高位挂钩 ----------
     this.buildAnchors();
+
+    // ---------- 猫窝垫子（仅视觉，不阻挡滚动） ----------
+    this.buildRestSpots();
+  }
+
+  private addWall(
+    cx: number,
+    cy: number,
+    cz: number,
+    sx: number,
+    sy: number,
+    sz: number,
+    color: number,
+    side: 'north' | 'south' | 'west' | 'east',
+  ) {
+    const mesh = this.box(cx, cy, cz, sx, sy, sz, color);
+    const mat = (mesh.material as THREE.MeshStandardMaterial).clone();
+    mat.transparent = true;
+    mat.opacity = 1;
+    mesh.material = mat;
+    this.walls.push({ mesh, mat, side });
+  }
+
+  /**
+   * 根据相机位置更新四面墙的显示：镜头贴近或越过某面墙时让该墙淡出/隐藏，
+   * 这样玩家站在墙边时，镜头可以退到墙外继续观察房间和远处的猫。
+   */
+  updateWallCutaway(camX: number, camZ: number, dt: number) {
+    const margin = SOLO.radar.wallCutawayMargin;
+    const nearOpacity = 0.28;
+    const k = dt > 0 ? 1 - Math.exp(-dt * 14) : 1;
+    for (const wall of this.walls) {
+      let target = 1;
+      if (wall.side === 'north') {
+        target = camZ < -0.05 ? 0 : camZ < margin ? nearOpacity : 1;
+      } else if (wall.side === 'south') {
+        target = camZ > D + 0.05 ? 0 : camZ > D - margin ? nearOpacity : 1;
+      } else if (wall.side === 'west') {
+        target = camX < -0.05 ? 0 : camX < margin ? nearOpacity : 1;
+      } else {
+        target = camX > W + 0.05 ? 0 : camX > W - margin ? nearOpacity : 1;
+      }
+      wall.mat.opacity += (target - wall.mat.opacity) * k;
+      if (wall.mat.opacity < 0.02) {
+        wall.mat.opacity = 0;
+        wall.mesh.visible = false;
+      } else {
+        wall.mesh.visible = true;
+      }
+      wall.mesh.castShadow = wall.mat.opacity > 0.45;
+    }
+  }
+
+  /** 回到菜单等场景时恢复四面墙 */
+  resetWallCutaway() {
+    for (const wall of this.walls) {
+      wall.mat.opacity = 1;
+      wall.mesh.visible = true;
+      wall.mesh.castShadow = true;
+    }
+  }
+
+  private buildRestSpots() {
+    const colors = [0x7a5a8e, 0x4f7f8a, 0x9a6a4a];
+    this.catRestSpots.forEach((spot, i) => {
+      const mat = new THREE.MeshStandardMaterial({ color: colors[i % colors.length], roughness: 0.95 });
+      const cushion = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.5, 0.055, 22), mat);
+      cushion.position.set(spot.x, 0.03, spot.z);
+      cushion.receiveShadow = true;
+      cushion.castShadow = true;
+      this.group.add(cushion);
+      const rim = new THREE.Mesh(new THREE.TorusGeometry(0.44, 0.055, 8, 24), mat);
+      rim.rotation.x = Math.PI / 2;
+      rim.position.set(spot.x, 0.075, spot.z);
+      rim.castShadow = true;
+      this.group.add(rim);
+    });
   }
 
   private buildAnchors() {

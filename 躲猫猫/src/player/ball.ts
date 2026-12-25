@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CONFIG, diameterFromYarn, maxSpeedOf } from '../config';
+import { SOLO, soloDiameterFromYarn, soloMaxSpeedOf } from '../config.solo';
 
 /** 程序化生成毛线纹理（斜向纤维 + 缠绕条纹） */
 export function makeYarnTexture(color: THREE.Color): THREE.Texture {
@@ -75,12 +75,12 @@ export class Ball {
   readonly body: RAPIER.RigidBody;
   readonly mesh: THREE.Mesh;
   readonly strands: number[] = Array.from(
-    { length: CONFIG.ball.startStrands },
-    () => CONFIG.ball.startYarn / CONFIG.ball.startStrands,
+    { length: SOLO.ball.startStrands },
+    () => SOLO.ball.startYarn / SOLO.ball.startStrands,
   );
 
   private collider: RAPIER.Collider;
-  private _diameter = diameterFromYarn(CONFIG.ball.startYarn);
+  private _diameter = soloDiameterFromYarn(SOLO.ball.startYarn);
   private readonly spawn: THREE.Vector3;
   private readonly ring: THREE.Mesh;
   /** 露出线头时挂在球外的散线 */
@@ -101,7 +101,7 @@ export class Ball {
     this.body = world.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(spawn.x, spawn.y, spawn.z)
-        .setLinearDamping(CONFIG.ball.linearDamping)
+        .setLinearDamping(SOLO.ball.linearDamping)
         .setAngularDamping(0.25)
         .setCcdEnabled(true),
     );
@@ -169,7 +169,7 @@ export class Ball {
   }
 
   private refreshSize() {
-    const d = diameterFromYarn(this.yarn);
+    const d = soloDiameterFromYarn(this.yarn);
     if (Math.abs(d - this._diameter) < 1e-4) return;
     this._diameter = d;
     const r = this.radius;
@@ -223,6 +223,21 @@ export class Ball {
     const spent = len - need;
     if (spent > 0) this.refreshSize();
     return spent;
+  }
+
+  /** 扣除指定长度毛线（允许扣到 0），返回实际扣除量 */
+  takeYarn(len: number): number {
+    let need = Math.max(0, len);
+    while (need > 1e-3 && this.strands.length > 0) {
+      const i = this.strands.length - 1;
+      const take = Math.min(this.strands[i], need);
+      this.strands[i] -= take;
+      need -= take;
+      if (this.strands[i] <= 1e-3) this.strands.pop();
+    }
+    const taken = Math.max(0, len) - need;
+    if (taken > 0) this.refreshSize();
+    return taken;
   }
 
   /** 调试用：直接把总长度设为某个值 */
@@ -307,15 +322,15 @@ export class Ball {
     if (this.held || this.destroyed) return;
     const v = this.body.linvel();
     const grounded = this.isGrounded();
-    const maxS = maxSpeedOf(this.diameter) * scale;
+    const maxS = soloMaxSpeedOf(this.diameter) * scale;
     const speedSq = v.x * v.x + v.z * v.z;
 
     if (wish.lengthSq() > 1e-4) {
       let dx = wish.x * maxS - v.x;
       let dz = wish.z * maxS - v.z;
       const d = Math.hypot(dx, dz);
-      const airFactor = airControl ?? CONFIG.ball.airControl;
-      const maxDv = CONFIG.ball.accel * (grounded ? 1 : airFactor) * dt;
+      const airFactor = airControl ?? SOLO.ball.airControl;
+      const maxDv = SOLO.ball.accel * (grounded ? 1 : airFactor) * dt;
       if (d > maxDv) {
         const k = maxDv / d;
         dx *= k;
@@ -372,10 +387,15 @@ export class Ball {
     return Math.hypot(v.x, v.z);
   }
 
+  /** 是否贴地（滚动噪音与撞晕只看贴地滚动） */
+  get grounded(): boolean {
+    return !this.destroyed && this.isGrounded();
+  }
+
   reset() {
     this.strands.length = 0;
-    for (let i = 0; i < CONFIG.ball.startStrands; i++) {
-      this.strands.push(CONFIG.ball.startYarn / CONFIG.ball.startStrands);
+    for (let i = 0; i < SOLO.ball.startStrands; i++) {
+      this.strands.push(SOLO.ball.startYarn / SOLO.ball.startStrands);
     }
     this.refreshSize();
     this.body.setBodyType(RAPIER.RigidBodyType.Dynamic, true);
@@ -383,5 +403,6 @@ export class Ball {
     this.body.setLinvel({ x: 0, y: 0, z: 0 }, true);
     this.body.setAngvel({ x: 0, y: 0, z: 0 }, true);
     this.held = false;
+    this.setExposed(false);
   }
 }

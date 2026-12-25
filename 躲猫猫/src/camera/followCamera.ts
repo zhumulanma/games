@@ -3,7 +3,7 @@ import { CONFIG } from '../config';
 
 const { width: W, depth: D } = CONFIG.world;
 
-/** 第三人称弹簧跟随镜头（类似 CS 的越肩第三人称） */
+/** 第三人称跟随镜头：更高更远的斜俯视角，便于观察房间与猫的动向 */
 export class FollowCamera {
   private readonly pos = new THREE.Vector3();
   private readonly look = new THREE.Vector3();
@@ -14,22 +14,23 @@ export class FollowCamera {
   constructor(private readonly camera: THREE.PerspectiveCamera) {}
 
   update(dt: number, target: THREE.Vector3, radius: number, yaw: number, pitch: number, speed: number) {
-    const dist = 2.6 + radius * 4.0;
+    const dist = 4.2 + radius * 3.2;
     const cosP = Math.cos(pitch);
 
     this.desired.set(
       target.x + Math.sin(yaw) * cosP * dist,
-      target.y + Math.sin(pitch) * dist + 0.3,
+      target.y + Math.sin(pitch) * dist + 0.35,
       target.z + Math.cos(yaw) * cosP * dist,
     );
 
-    // 别穿到房间外面去；高台上也不越过墙顶
-    this.desired.x = THREE.MathUtils.clamp(this.desired.x, 0.35, W - 0.35);
-    this.desired.z = THREE.MathUtils.clamp(this.desired.z, 0.35, D - 0.35);
-    this.desired.y = Math.max(this.desired.y, 0.55);
-    this.desired.y = Math.min(this.desired.y, CONFIG.world.wallHeight - 0.15);
+    // 允许镜头越出房间侧墙，配合墙面淡出，玩家贴墙时也能正常观察房间和远处的猫
+    const maxOut = 5.5;
+    this.desired.x = THREE.MathUtils.clamp(this.desired.x, -maxOut, W + maxOut);
+    this.desired.z = THREE.MathUtils.clamp(this.desired.z, -maxOut, D + maxOut);
+    this.desired.y = Math.max(this.desired.y, 0.6);
+    this.desired.y = Math.min(this.desired.y, CONFIG.world.wallHeight - 0.18);
 
-    this.targetLook.set(target.x, target.y + radius * 0.4, target.z);
+    this.targetLook.set(target.x, target.y + radius * 0.35, target.z);
 
     if (!this.started) {
       this.pos.copy(this.desired);
@@ -43,7 +44,7 @@ export class FollowCamera {
     this.camera.position.copy(this.pos);
     this.camera.lookAt(this.look);
 
-    const targetFov = 58 + Math.min(speed / 4.2, 1) * 6;
+    const targetFov = 62 + Math.min(speed / 4.2, 1) * 5;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * (1 - Math.exp(-dt * 6));
       this.camera.updateProjectionMatrix();

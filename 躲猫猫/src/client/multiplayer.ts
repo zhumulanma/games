@@ -19,6 +19,8 @@ import { applyAnchorConstraint, applyEntangleConstraint } from '../shared/tether
 import { TargetHighlight } from '../player/targetHighlight';
 import { music } from '../audio/music';
 import { catVoice } from '../audio/catVoice';
+import { catStateLabel } from '../game/world';
+import type { CatState } from '../game/cat';
 
 const DT = 1 / 30;
 const INTERPOLATION_MS = 100;
@@ -106,7 +108,7 @@ export class MultiplayerGame {
 
     this.scene.background = new THREE.Color(0x232833);
     this.scene.fog = new THREE.Fog(0x232833, 24, 52);
-    this.camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.05, 80);
+    this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.05, 80);
     this.setupLights();
 
     this.world = new RAPIER.World({ x: 0, y: CONFIG.world.gravity, z: 0 });
@@ -118,6 +120,7 @@ export class MultiplayerGame {
     this.world.createCollider(RAPIER.ColliderDesc.capsule(0.18, 0.18).setFriction(0.6), this.catBody);
 
     this.controls = new Controls(this.renderer.domElement, this.hud.joyBase, this.hud.joyKnob);
+    this.hud.onResetView = () => this.controls.resetView();
     this.followCam = new FollowCamera(this.camera);
     this.applySnapshot(initial);
 
@@ -460,6 +463,7 @@ export class MultiplayerGame {
     this.syncLinkVisuals(sample);
     this.syncWindHint(sample, dt);
     if (cameraTarget) this.followCam.update(dt, cameraTarget, cameraRadius, this.controls.yaw, this.controls.pitch, cameraSpeed);
+    this.room.updateWallCutaway(this.camera.position.x, this.camera.position.z, dt);
 
     // 紧张度：猫离自己越近、处于追击/扑击时越高
     const self = this.localBall?.position;
@@ -589,6 +593,24 @@ export class MultiplayerGame {
     const self = this.localState;
     this.hud.setTimer(this.latest.timeLeft);
     this.hud.setExposed(!!self && self.exposed && !self.eliminated);
+
+    const catState = this.latest.cat.state as CatState;
+    this.hud.setCats([
+      {
+        state: catState,
+        label: catStateLabel(catState),
+        stunLeft: 0,
+        fatigue: 0,
+        x: this.latest.cat.x,
+        z: this.latest.cat.z,
+      },
+    ]);
+    const localPos = this.localBall?.position;
+    const radarX = localPos ? localPos.x : self?.x;
+    const radarZ = localPos ? localPos.z : self?.z;
+    if (radarX !== undefined && radarZ !== undefined) {
+      this.hud.setRadar(radarX, radarZ, this.controls.yaw);
+    }
     if (self) {
       const casting = self.casting
         ? { type: self.casting.type, t: self.casting.progress * CONFIG.skills[self.casting.type].cast }

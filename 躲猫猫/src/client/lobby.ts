@@ -3,7 +3,6 @@
 import QRCode from 'qrcode';
 import { NetworkClient } from './network';
 import type { SnapshotMessage } from '../shared/protocol';
-import { catVoice, VOICE_PACKS, type CatVoicePack } from '../audio/catVoice';
 
 function gameServerUrl(): string {
   // 页面可能由 Vite（5173）或游戏服务器（8787）托管，API 与 WebSocket 始终指向 8787 端口
@@ -36,10 +35,11 @@ export class LobbyUI {
           <button id="btn-solo" class="btn-primary">单人模式</button>
           <button id="btn-host" class="btn-secondary">开房联机</button>
           <button id="btn-join" class="btn-secondary">加入房间</button>
-          <div class="voice-picker" title="真实录音来自 SoundDino / BigSoundBank（免费音效）">
-            <span>猫叫声</span>
-            <select id="voice-pack"></select>
-            <button id="voice-preview" class="voice-preview" type="button">试听</button>
+          <div class="lobby-tips">
+            <div>左半屏摇杆移动 · 右半屏拖动视角</div>
+            <div>右下角技能键 · 按住「缠绕」吸毛线或挂挂点</div>
+            <div>单人通关：撞晕房间内所有猫</div>
+            <div>单人失败：失去所有毛线</div>
           </div>
         </div>
         <div id="lobby-host" class="hidden">
@@ -91,23 +91,6 @@ export class LobbyUI {
   }
 
   private bindEvents() {
-    const select = this.container.querySelector('#voice-pack') as HTMLSelectElement | null;
-    if (select) {
-      for (const pack of VOICE_PACKS) {
-        const option = document.createElement('option');
-        option.value = pack.id;
-        option.textContent = pack.name;
-        option.title = pack.desc;
-        select.appendChild(option);
-      }
-      select.value = catVoice.getPack();
-      select.addEventListener('change', () => {
-        catVoice.setPack(select.value as CatVoicePack);
-        void catVoice.preview();
-      });
-    }
-    this.container.querySelector('#voice-preview')?.addEventListener('click', () => void catVoice.preview());
-
     this.container.querySelector('#btn-solo')?.addEventListener('click', () => {
       this.hide();
       this.onStartGame?.(false);

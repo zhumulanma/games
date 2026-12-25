@@ -4,6 +4,11 @@ import { clamp } from '../config';
 const JOY_RADIUS = 52;
 const LOOK_SENS = 0.0045;
 const PITCH_SENS = 0.0035;
+/** 默认镜头朝向：从房间南侧较高的位置看向北侧 */
+const DEFAULT_YAW = Math.PI;
+const DEFAULT_PITCH = 0.9;
+/** 移动时松开视角多久后自动回正 */
+const RECENTER_DELAY = 2.2;
 
 /**
  * 左手摇杆移动 + 右手拖动转视角（移动端），
@@ -12,8 +17,8 @@ const PITCH_SENS = 0.0035;
 export class Controls {
   moveX = 0;
   moveY = 0;
-  yaw = Math.PI;
-  pitch = 0.4;
+  yaw = DEFAULT_YAW;
+  pitch = DEFAULT_PITCH;
 
   onDebugKey?: (key: string) => void;
 
@@ -22,9 +27,10 @@ export class Controls {
   private readonly joyOrigin = new THREE.Vector2();
   private readonly lastLook = new THREE.Vector2();
   private readonly keys = new Set<string>();
+  private lookIdle = 0;
 
   constructor(
-    el: HTMLElement,
+    private readonly el: HTMLElement,
     private readonly joyBase: HTMLElement,
     private readonly joyKnob: HTMLElement,
   ) {
@@ -32,13 +38,30 @@ export class Controls {
     window.addEventListener('pointermove', this.onPointerMove);
     window.addEventListener('pointerup', this.onPointerUp);
     window.addEventListener('pointercancel', this.onPointerUp);
-    window.addEventListener('contextmenu', (e) => e.preventDefault());
+    window.addEventListener('contextmenu', this.onContextMenu);
     window.addEventListener('keydown', this.onKeyDown);
     window.addEventListener('keyup', this.onKeyUp);
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('blur', this.onBlur);
   }
 
+  dispose() {
+    this.el.removeEventListener('pointerdown', this.onPointerDown);
+    window.removeEventListener('pointermove', this.onPointerMove);
+    window.removeEventListener('pointerup', this.onPointerUp);
+    window.removeEventListener('pointercancel', this.onPointerUp);
+    window.removeEventListener('contextmenu', this.onContextMenu);
+    window.removeEventListener('keydown', this.onKeyDown);
+    window.removeEventListener('keyup', this.onKeyUp);
+    window.removeEventListener('blur', this.onBlur);
+    this.joyBase.classList.remove('on');
+    this.joyKnob.style.transform = 'translate(0px, 0px)';
+  }
+
+  private onContextMenu = (e: Event) => e.preventDefault();
+  private onBlur = () => this.keys.clear();
+
   private onPointerDown = (e: PointerEvent) => {
+    this.lookIdle = 0;
     if (e.pointerType === 'mouse') {
       this.lookPointer = e.pointerId;
       this.lastLook.set(e.clientX, e.clientY);
@@ -86,6 +109,7 @@ export class Controls {
       this.lastLook.set(e.clientX, e.clientY);
       this.yaw -= dx * LOOK_SENS;
       this.pitch = clamp(this.pitch - dy * PITCH_SENS, 0.06, 1.05);
+      this.lookIdle = 0;
     }
   };
 
@@ -130,8 +154,38 @@ export class Controls {
       this.moveX = kx;
       this.moveY = ky;
     }
-    if (this.keys.has('q')) this.yaw += 2.2 * dt;
-    if (this.keys.has('e')) this.yaw -= 2.2 * dt;
+    if (this.keys.has('q')) {
+      this.yaw += 2.2 * dt;
+      this.lookIdle = 0;
+    }
+    if (this.keys.has('e')) {
+      this.yaw -= 2.2 * dt;
+      this.lookIdle = 0;
+    }
+
+    // 移动中且一段时间没有拖动视角时，缓慢回到默认俯视角度
+    if (this.lookPointer !== null || Math.hypot(this.moveX, this.moveY) < 0.05) {
+      this.lookIdle = 0;
+      return;
+    }
+    this.lookIdle += dt;
+    if (this.lookIdle < RECENTER_DELAY) return;
+    const k = 1 - Math.exp(-dt * 2.4);
+    let diff = DEFAULT_YAW - this.yaw;
+    diff = Math.atan2(Math.sin(diff), Math.cos(diff));
+    this.yaw += diff * k;
+    this.pitch += (DEFAULT_PITCH - this.pitch) * k;
+  }
+
+  /** 立即把镜头转回默认俯视角度 */
+  resetView() {
+    this.yaw = DEFAULT_YAW;
+    this.pitch = DEFAULT_PITCH;
+    this.lookIdle = 0;
+  }
+
+  isMoving(): boolean {
+    return Math.hypot(this.moveX, this.moveY) >= 0.14;
   }
 
   /** 世界空间期望移动方向 */

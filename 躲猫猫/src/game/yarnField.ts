@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { CONFIG, rand } from '../config';
+import { rand } from '../config';
+import { SOLO } from '../config.solo';
 import type { Room } from '../scene/room';
 
 export interface YarnItem {
@@ -14,28 +15,19 @@ const PALETTE = [0xf2e2c4, 0xe79ab1, 0x8fd0c8, 0xbfa8e2, 0xf0c36a];
 export class YarnField {
   readonly items: YarnItem[] = [];
 
-  private timer = CONFIG.yarn.respawnMin;
+  private timer = SOLO.yarn.respawnMin;
+  /** 被猫抢走/断开掉落的毛线可超出场上常规上限，保证玩家有机会捡回 */
+  private readonly dropCap = SOLO.yarn.max + 8;
 
   constructor(
     private readonly scene: THREE.Scene,
     private readonly room: Room,
-    private readonly playerCount = 2,
   ) {
-    this.spawn(this.initialCount());
-  }
-
-  private initialCount(): number {
-    return Math.max(
-      CONFIG.yarn.initialMin,
-      Math.round(CONFIG.yarn.initialPerPlayer * this.playerCount),
-    );
+    this.spawn(SOLO.yarn.initial);
   }
 
   private respawnAmount(): number {
-    return Math.max(
-      CONFIG.yarn.respawnMinCount,
-      Math.round(CONFIG.yarn.respawnPerPlayer * this.playerCount),
-    );
+    return SOLO.yarn.respawnCount;
   }
 
   private makeMesh(color: number, x: number, z: number, y = 0): THREE.Group {
@@ -104,30 +96,31 @@ export class YarnField {
   }
 
   spawn(n: number, at?: THREE.Vector3) {
+    const limit = at ? this.dropCap : SOLO.yarn.max;
     for (let i = 0; i < n; i++) {
-      if (this.items.length >= CONFIG.yarn.max) return;
+      if (this.items.length >= limit) return;
 
       let x = 0;
       let z = 0;
       let y = 0;
       if (at) {
         x = THREE.MathUtils.clamp(
-          at.x + rand(-CONFIG.cat.loseRadius, CONFIG.cat.loseRadius),
+          at.x + rand(-SOLO.cat.loseRadius, SOLO.cat.loseRadius),
           0.8,
-          CONFIG.world.width - 0.8,
+          SOLO.world.width - 0.8,
         );
         z = THREE.MathUtils.clamp(
-          at.z + rand(-CONFIG.cat.loseRadius, CONFIG.cat.loseRadius),
+          at.z + rand(-SOLO.cat.loseRadius, SOLO.cat.loseRadius),
           0.8,
-          CONFIG.world.depth - 0.8,
+          SOLO.world.depth - 0.8,
         );
         y = this.room.groundHeightAt(x, z);
       } else {
         let placed = false;
         const onFurniture = this.items.reduce((n, it) => n + (it.pos.y > 0.3 ? 1 : 0), 0);
         const allowFurniture =
-          onFurniture < Math.ceil((this.items.length + 1) * CONFIG.yarn.platformMaxRatio);
-        if (allowFurniture && Math.random() < CONFIG.yarn.platformChance) {
+          onFurniture < Math.ceil((this.items.length + 1) * SOLO.yarn.platformMaxRatio);
+        if (allowFurniture && Math.random() < SOLO.yarn.platformChance) {
           const spot = this.room.spawnPointOnPlatform();
           if (spot) {
             x = spot.x;
@@ -139,8 +132,8 @@ export class YarnField {
         if (!placed) {
           let ok = false;
           for (let tries = 0; tries < 40 && !ok; tries++) {
-            x = rand(0.8, CONFIG.world.width - 0.8);
-            z = rand(0.8, CONFIG.world.depth - 0.8);
+            x = rand(0.8, SOLO.world.width - 0.8);
+            z = rand(0.8, SOLO.world.depth - 0.8);
             ok = this.room.isFree(x, z, 0.45);
           }
           if (!ok) continue;
@@ -148,7 +141,7 @@ export class YarnField {
         }
       }
 
-      const len = +rand(CONFIG.yarn.minLen, CONFIG.yarn.maxLen).toFixed(1);
+      const len = +rand(SOLO.yarn.minLen, SOLO.yarn.maxLen).toFixed(1);
       const group = this.makeMesh(PALETTE[Math.floor(Math.random() * PALETTE.length)], x, z, y);
       this.scene.add(group);
       this.items.push({ len, pos: new THREE.Vector3(x, y + 0.06, z), group });
@@ -157,9 +150,9 @@ export class YarnField {
 
   /** 在指定位置掉落一团指定长度的毛线（断开技能等使用） */
   spawnExact(len: number, at: THREE.Vector3) {
-    if (this.items.length >= CONFIG.yarn.max || len <= 0) return;
-    const x = THREE.MathUtils.clamp(at.x, 0.8, CONFIG.world.width - 0.8);
-    const z = THREE.MathUtils.clamp(at.z, 0.8, CONFIG.world.depth - 0.8);
+    if (this.items.length >= this.dropCap || len <= 0) return;
+    const x = THREE.MathUtils.clamp(at.x, 0.8, SOLO.world.width - 0.8);
+    const z = THREE.MathUtils.clamp(at.z, 0.8, SOLO.world.depth - 0.8);
     const y = this.room.groundHeightAt(x, z);
     const group = this.makeMesh(PALETTE[Math.floor(Math.random() * PALETTE.length)], x, z, y);
     this.scene.add(group);
@@ -169,7 +162,7 @@ export class YarnField {
   update(dt: number) {
     this.timer -= dt;
     if (this.timer <= 0) {
-      this.timer = rand(CONFIG.yarn.respawnMin, CONFIG.yarn.respawnMax);
+      this.timer = rand(SOLO.yarn.respawnMin, SOLO.yarn.respawnMax);
       this.spawn(this.respawnAmount());
     }
   }

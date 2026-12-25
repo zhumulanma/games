@@ -21,7 +21,12 @@ class TensionMusic {
 
   start() {
     this.want = true;
-    this.ensure();
+    try {
+      this.ensure();
+    } catch (err) {
+      this.bus = null;
+      console.warn('[音乐] 初始化失败，已跳过', err);
+    }
   }
 
   stop() {
@@ -44,7 +49,14 @@ class TensionMusic {
    * @param active 比赛是否进行中
    */
   update(dt: number, tension: number, active = true) {
-    if (this.want && !this.bus) this.ensure();
+    if (this.want && !this.bus) {
+      try {
+        this.ensure();
+      } catch (err) {
+        this.bus = null;
+        console.warn('[音乐] 初始化失败，已跳过', err);
+      }
+    }
     const ctx = sfx.context;
     if (!ctx || !this.bus) return;
 

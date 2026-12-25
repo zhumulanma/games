@@ -7,8 +7,8 @@
     "dev": "vite --host",
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview --host",
-    "server": "tsc -p tsconfig.server.json && node dist-server/server/index.js",
-    "dev:server": "tsc -p tsconfig.server.json --watch",
+    "server": "tsc -p tsconfig.server.json && node scripts/prepare-server-dist.mjs && node dist-server/server/index.js",
+    "dev:server": "node scripts/prepare-server-dist.mjs && tsc -p tsconfig.server.json --watch",
     "start": "npm run server"
   },
   "dependencies": {

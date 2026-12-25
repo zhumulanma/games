@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CONFIG, clamp } from '../config';
+import { clamp, rand } from '../config';
+import { SOLO } from '../config.solo';
 import type { Player } from './player';
 import type { Room } from '../scene/room';
 import { NavGrid, type NavPoint } from '../shared/navGrid';
@@ -13,9 +14,25 @@ import { sfx } from '../audio/sfx';
 import { catVoice } from '../audio/catVoice';
 import { CatModel } from './catModel';
 
-export type CatState = 'PATROL' | 'CHASE' | 'POUNCE' | 'PLAY' | 'RETREAT';
+export type CatState =
+  | 'PATROL'
+  | 'INVESTIGATE'
+  | 'CHASE'
+  | 'POUNCE'
+  | 'PLAY'
+  | 'RETREAT'
+  | 'DODGE'
+  | 'GO_SLEEP'
+  | 'SLEEP'
+  | 'STUNNED';
 
-const { width: W, depth: D } = CONFIG.world;
+export interface NoiseInfo {
+  x: number;
+  z: number;
+  radius: number;
+}
+
+const { width: W, depth: D } = SOLO.world;
 
 function lerpAngle(a: number, b: number, t: number): number {
   let d = (b - a) % (Math.PI * 2);
@@ -37,8 +54,32 @@ export class Cat {
   onPlayEnd?: (p: Player, catPos: THREE.Vector3, wasExposed: boolean) => void;
 
   private readonly pos = new THREE.Vector3(6, 0, 1.0);
+  private readonly restSpot: THREE.Vector3;
   private yaw = 0;
   private t = 0;
+
+  /** 疲劳值：满后回窝睡觉 */
+  private fatigue: number;
+  /** 睡眠剩余时间 */
+  private sleepT = 0;
+  /** 在惊醒范围内持续超速的累计时间 */
+  private wakeT = 0;
+  /** 调查时在噪音点停留张望的时间 */
+  private investigateT = 0;
+  /** 最后听到噪音/看到玩家的位置 */
+  private lastHeard: THREE.Vector3 | null = null;
+  /** 眩晕剩余时间与醒后免疫 */
+  private stunT = 0;
+  private stunImmuneT = 0;
+  /** 被吵醒后的短暂警觉，期间不立刻抓人 */
+  private wakeGraceT = 0;
+  /** 本帧玩家是否满足滚动撞晕条件：满足时猫不能抢先抓住玩家 */
+  private playerCanStun = false;
+  /** 玩家毛线球是否已达到可撞晕猫的体型：达到后猫不再主动攻击并躲避滚动路径 */
+  private playerBig = false;
+  /** 闪避方向与剩余时间 */
+  private readonly dodgeDir = new THREE.Vector2(1, 0);
+  private dodgeT = 0;
   private goal = new THREE.Vector3(6, 0, 1.0);
   private patrolTimer = 0;
   private playTarget: Player | null = null;
@@ -95,21 +136,32 @@ export class Cat {
     private readonly physics: RAPIER.World,
     private readonly room: Room,
     scene: THREE.Scene,
+    options?: { restSpot?: THREE.Vector3; spawn?: THREE.Vector3 },
   ) {
+    this.restSpot = (options?.restSpot ?? new THREE.Vector3(6, 0, 1.0)).clone();
+    this.restSpot.y = 0;
+    if (options?.spawn) {
+      this.pos.copy(options.spawn);
+      this.pos.y = 0;
+    } else {
+      this.pos.copy(this.restSpot);
+    }
+    this.fatigue = rand(SOLO.cat.fatigue.startMin, SOLO.cat.fatigue.startMax);
+
     this.body = physics.createRigidBody(
       RAPIER.RigidBodyDesc.kinematicPositionBased().setTranslation(this.pos.x, 0.48, this.pos.z),
     );
     physics.createCollider(RAPIER.ColliderDesc.capsule(0.18, 0.3).setFriction(0.6), this.body);
 
-    this.nav = new NavGrid(W, D, (x, z, r) => room.isFreeForCat(x, z, r), CONFIG.cat.agentRadius, CONFIG.cat.navCell);
+    this.nav = new NavGrid(W, D, (x, z, r) => room.isFreeForCat(x, z, r), SOLO.cat.agentRadius, SOLO.cat.navCell);
     this.planner = new CatSurfacePlanner(room.getPlatforms(), {
       width: W,
       depth: D,
-      agentRadius: CONFIG.cat.agentRadius,
-      jumpHeight: CONFIG.cat.jumpHeight,
-      jumpRange: CONFIG.cat.jumpRange,
-      landingInset: CONFIG.cat.landingInset,
-      clearance: CONFIG.cat.jumpClearance,
+      agentRadius: SOLO.cat.agentRadius,
+      jumpHeight: SOLO.cat.jumpHeight,
+      jumpRange: SOLO.cat.jumpRange,
+      landingInset: SOLO.cat.landingInset,
+      clearance: SOLO.cat.jumpClearance,
     });
     this.group.add(this.model.group);
     this.telegraph = new THREE.Mesh(
@@ -134,43 +186,101 @@ export class Cat {
     return new THREE.Vector3(this.pos.x, this.pos.y, this.pos.z);
   }
 
-  update(dt: number, players: Player[]) {
+  get bodyRadius(): number {
+    return SOLO.cat.bodyRadius;
+  }
+
+  get isStunned(): boolean {
+    return this.state === 'STUNNED';
+  }
+
+  get isSleeping(): boolean {
+    return this.state === 'SLEEP';
+  }
+
+  get isImmune(): boolean {
+    return this.stunImmuneT > 0;
+  }
+
+  get stunLeft(): number {
+    return this.state === 'STUNNED' ? Math.max(0, this.stunT) : 0;
+  }
+
+  get fatigueRatio(): number {
+    return Math.max(0, Math.min(1, this.fatigue / SOLO.cat.fatigue.max));
+  }
+
+  update(
+    dt: number,
+    player: Player | null,
+    noise: NoiseInfo | null = null,
+    playerCanStun = false,
+    playerBig = false,
+  ) {
     const startX = this.pos.x;
     const startZ = this.pos.z;
+    this.playerCanStun = playerCanStun;
+    this.playerBig = playerBig;
     this.t += dt;
     this.pounceCd = Math.max(0, this.pounceCd - dt);
     this.recoverT = Math.max(0, this.recoverT - dt);
     this.alertCd = Math.max(0, this.alertCd - dt);
     this.jumpCd = Math.max(0, this.jumpCd - dt);
+    this.stunImmuneT = Math.max(0, this.stunImmuneT - dt);
+    this.wakeGraceT = Math.max(0, this.wakeGraceT - dt);
     if (this.boredT > 0) {
       this.boredT = Math.max(0, this.boredT - dt);
       if (this.boredT <= 0) this.bored = null;
     }
 
-    if (this.jump) {
-      this.tickJump(dt);
-    } else {
-      // 从平台边缘落下时可能贴住桌腿/家具，先脱困再继续 AI
-      if (this.state !== 'PLAY') this.rescueFromOverlap();
-      switch (this.state) {
-        case 'PATROL':
-          this.tickPatrol(dt, players);
-          break;
-        case 'CHASE':
-          this.tickChase(dt, players);
-          break;
-        case 'POUNCE':
-          this.tickPounce(dt);
-          break;
-        case 'PLAY':
-          this.tickPlay(dt);
-          break;
-        case 'RETREAT':
-          this.tickRetreat(dt);
-          break;
-      }
+    if (this.state === 'STUNNED') {
+      this.tickStunned(dt);
       this.integrateVertical(dt);
-      this.updateTelegraph();
+    } else if (this.state === 'SLEEP') {
+      this.hearNoise(dt, noise);
+      if (this.state === 'SLEEP') this.tickSleep(dt);
+    } else {
+      this.wakeT = Math.max(0, this.wakeT - dt * 2);
+      this.hearNoise(dt, noise);
+      this.accumulateFatigue(dt);
+      this.handleBigBallBehavior(player);
+      if (this.jump) {
+        this.tickJump(dt);
+      } else {
+        if (this.shouldCollapse()) this.goToSleep();
+        // 从平台边缘落下时可能贴住桌腿/家具，先脱困再继续 AI
+        if (this.state !== 'PLAY') this.rescueFromOverlap();
+        switch (this.state) {
+          case 'PATROL':
+            this.tickPatrol(dt, player);
+            break;
+          case 'INVESTIGATE':
+            this.tickInvestigate(dt, player);
+            break;
+          case 'CHASE':
+            this.tickChase(dt, player);
+            break;
+          case 'POUNCE':
+            this.tickPounce(dt);
+            break;
+          case 'PLAY':
+            this.tickPlay(dt);
+            break;
+          case 'RETREAT':
+            this.tickRetreat(dt);
+            break;
+          case 'DODGE':
+            this.tickDodge(dt);
+            break;
+          case 'GO_SLEEP':
+            this.tickGoSleep(dt);
+            break;
+          default:
+            break;
+        }
+        this.integrateVertical(dt);
+        this.updateTelegraph();
+      }
     }
 
     this.group.position.set(this.pos.x, this.pos.y, this.pos.z);
@@ -186,10 +296,239 @@ export class Cat {
       speed: this.moveSpeed,
       t: this.t,
       airborne: this.jump?.phase === 'air',
-      lookAt: this.state === 'PATROL' ? null : this.focusTarget(),
+      lookAt: this.state === 'PATROL' || this.state === 'INVESTIGATE' ? null : this.focusTarget(),
     });
 
     this.body.setNextKinematicTranslation({ x: this.pos.x, y: this.pos.y + 0.48, z: this.pos.z });
+  }
+
+  // ---------------- 噪音、疲劳与睡眠 ----------------
+
+  /** 听到滚动噪音：睡着时按惊醒半径累积，清醒时被吸引去调查 */
+  private hearNoise(dt: number, noise: NoiseInfo | null) {
+    if (!noise || noise.radius < 0.2) {
+      if (this.state === 'SLEEP') this.wakeT = Math.max(0, this.wakeT - dt * 2);
+      return;
+    }
+    // 刚玩腻的厌烦期内不理会噪音，专心走开
+    if (this.bored && this.boredT > 0) return;
+    const d = Math.hypot(this.pos.x - noise.x, this.pos.z - noise.z);
+    if (this.state === 'SLEEP') {
+      const wakeR = noise.radius * SOLO.cat.noise.wakeRadiusScale;
+      if (d <= wakeR) {
+        this.wakeT += dt;
+        if (this.wakeT >= SOLO.cat.noise.wakeDelay) {
+          // 大毛线球会吓醒猫，但不会把它吸引过去，醒来后进入闪避
+          if (this.playerBig) this.wakeFromSleep(null);
+          else this.wakeFromSleep({ x: noise.x, z: noise.z });
+        }
+      } else {
+        this.wakeT = Math.max(0, this.wakeT - dt * 2);
+      }
+      return;
+    }
+    // 体型已达撞晕门槛的玩家滚动时，猫不会被噪音吸引过去调查
+    if (this.playerBig) return;
+    if (this.state === 'CHASE' || this.state === 'POUNCE' || this.state === 'PLAY') return;
+    if (d > noise.radius) return;
+
+    const changed =
+      !this.lastHeard ||
+      Math.hypot(this.lastHeard.x - noise.x, this.lastHeard.z - noise.z) > 0.35;
+    if (changed) {
+      const wasInvestigating = this.state === 'INVESTIGATE';
+      this.lastHeard = new THREE.Vector3(noise.x, 0, noise.z);
+      if (!wasInvestigating) this.enterInvestigate();
+      else {
+        this.investigateT = 0;
+        this.path.length = 0;
+        this.repathT = 0;
+      }
+    }
+  }
+
+  private accumulateFatigue(dt: number) {
+    const f = SOLO.cat.fatigue;
+    let gain = 0;
+    if (this.state === 'PATROL') gain = f.patrolGain;
+    else if (this.state === 'INVESTIGATE') gain = f.investigateGain;
+    else if (this.state === 'CHASE' || this.state === 'POUNCE') gain = f.chaseGain;
+    else if (this.state === 'RETREAT') gain = f.retreatGain;
+    if (gain > 0) this.fatigue = Math.min(f.max, this.fatigue + gain * dt);
+  }
+
+  private shouldCollapse(): boolean {
+    if (this.fatigue < SOLO.cat.fatigue.max) return false;
+    // 刚玩腻的猫先完整走开表示厌烦，撤离结束后再回窝睡觉
+    return (
+      this.state === 'PATROL' ||
+      this.state === 'INVESTIGATE' ||
+      this.state === 'CHASE'
+    );
+  }
+
+  private goToSleep() {
+    if (this.state === 'SLEEP' || this.state === 'STUNNED' || this.state === 'GO_SLEEP') return;
+    catVoice.purrStop();
+    this.state = 'GO_SLEEP';
+    this.target = null;
+    this.playTarget = null;
+    this.lastHeard = null;
+    this.t = 0;
+    this.lostT = 0;
+    this.investigateT = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+    this.plan = null;
+    this.planKey = '';
+    this.planT = 0;
+    this.pendingJump = null;
+    this.telegraph.visible = false;
+  }
+
+  private tickGoSleep(dt: number) {
+    const dx = this.restSpot.x - this.pos.x;
+    const dz = this.restSpot.z - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= SOLO.cat.restArrive) {
+      this.startSleep();
+      return;
+    }
+    if (this.pos.y > 0.3) {
+      this.moveToward(this.restSpot.x, this.restSpot.z, SOLO.cat.restSpeed, dt, 0.25);
+    } else {
+      this.navigate(this.restSpot.x, this.restSpot.z, SOLO.cat.restSpeed, dt, 0.25);
+    }
+  }
+
+  private startSleep() {
+    this.state = 'SLEEP';
+    this.sleepT = rand(SOLO.cat.fatigue.sleepMin, SOLO.cat.fatigue.sleepMax);
+    this.wakeT = 0;
+    this.t = 0;
+    this.target = null;
+    this.playTarget = null;
+    this.lastHeard = null;
+    this.path.length = 0;
+    this.repathT = 0;
+    this.telegraph.visible = false;
+    catVoice.yawn();
+    this.model.voice('meow');
+  }
+
+  private tickSleep(dt: number) {
+    this.sleepT -= dt;
+    if (this.sleepT <= 0) this.wakeFromSleep(null);
+  }
+
+  private wakeFromSleep(at: { x: number; z: number } | null) {
+    this.wakeT = 0;
+    this.sleepT = 0;
+    this.fatigue = SOLO.cat.fatigue.wakeFatigue;
+    this.wakeGraceT = SOLO.cat.wakeGrace;
+    this.t = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+    this.plan = null;
+    this.planKey = '';
+    this.planT = 0;
+    this.investigateT = 0;
+    if (at) {
+      this.lastHeard = new THREE.Vector3(at.x, 0, at.z);
+      this.state = 'INVESTIGATE';
+      catVoice.yowl();
+      this.model.voice('meow');
+    } else {
+      this.lastHeard = null;
+      this.toPatrol();
+      catVoice.meow(0.1);
+      this.model.voice('meow');
+    }
+  }
+
+  /** 被滚动撞到但未达撞晕条件：从睡梦中惊醒并短暂警觉 */
+  startleWake(at: { x: number; z: number }) {
+    if (this.state !== 'SLEEP') return;
+    this.wakeFromSleep(at);
+    this.wakeGraceT = SOLO.cat.wakeGrace;
+  }
+
+  /** 被足够大、足够快的滚动撞晕；眩晕中再次撞击可刷新时间 */
+  stun(duration = SOLO.cat.stun.duration): boolean {
+    if (this.stunImmuneT > 0) return false;
+    if (this.state === 'STUNNED') {
+      this.stunT = Math.max(this.stunT, duration);
+      return true;
+    }
+    catVoice.purrStop();
+    this.jump = null;
+    this.vy = 0;
+    this.state = 'STUNNED';
+    this.stunT = duration;
+    this.target = null;
+    this.playTarget = null;
+    this.bored = null;
+    this.boredT = 0;
+    this.lastHeard = null;
+    this.wakeT = 0;
+    this.t = 0;
+    this.lostT = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+    this.plan = null;
+    this.planKey = '';
+    this.planT = 0;
+    this.pendingJump = null;
+    this.telegraph.visible = false;
+    return true;
+  }
+
+  private tickStunned(dt: number) {
+    this.stunT -= dt;
+    if (this.stunT > 0) return;
+    this.stunT = 0;
+    this.stunImmuneT = SOLO.cat.stun.immuneAfter;
+    this.wakeGraceT = SOLO.cat.wakeGrace;
+    this.toPatrol();
+    catVoice.pain();
+    this.model.voice('meow');
+  }
+
+  /** 多猫之间保持最小间距，避免叠在一起 */
+  separateFrom(others: Cat[]) {
+    if (this.state === 'STUNNED' || this.state === 'SLEEP' || this.state === 'PLAY') return;
+    const min = SOLO.cat.minSeparation;
+    for (const other of others) {
+      if (other === this || other.state === 'STUNNED') continue;
+      const dx = this.pos.x - other.pos.x;
+      const dz = this.pos.z - other.pos.z;
+      const d = Math.hypot(dx, dz);
+      if (d >= min) continue;
+      if (d < 1e-3) {
+        this.moveSafely(1, 0, 0.06);
+        continue;
+      }
+      const push = (min - d) * 0.5;
+      this.moveSafely(dx / d, dz / d, push);
+    }
+  }
+
+  /** 接触玩家时尝试抓住（被吵醒的短暂警觉期内不会立刻抓人） */
+  tryGrab(p: Player): boolean {
+    if (this.state === 'STUNNED' || this.state === 'SLEEP' || this.state === 'PLAY' || this.state === 'RETREAT' || this.state === 'DODGE') {
+      return false;
+    }
+    // 毛线球已经大到能撞晕猫时，猫只会躲避，不会主动抓人
+    if (this.playerBig) return false;
+    if (p.held || !p.alive || this.wakeGraceT > 0) return false;
+    // 已对这只猫玩腻的玩家，在厌烦倒计时结束前不再抓
+    if (p === this.bored && this.boredT > 0) return false;
+    const bp = p.ball.position;
+    const dy = bp.y - p.ball.radius - this.pos.y;
+    if (dy > SOLO.cat.catchHeight || dy < -0.6) return false;
+    if (Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z) > SOLO.cat.catchRadius) return false;
+    this.catch(p);
+    return true;
   }
 
   /** 当前关注的玩家位置，用于头部追踪 */
@@ -209,7 +548,7 @@ export class Cat {
     if (Math.hypot(dx, dz) > 1e-3) this.faceDir(dx, dz, dt, 14);
 
     if (j.phase === 'windup') {
-      if (j.t >= CONFIG.cat.jumpWindup) {
+      if (j.t >= SOLO.cat.jumpWindup) {
         j.phase = 'air';
         j.t = 0;
         sfx.catJump();
@@ -217,11 +556,11 @@ export class Cat {
       return;
     }
 
-    const u = Math.min(1, j.t / CONFIG.cat.jumpDur);
+    const u = Math.min(1, j.t / SOLO.cat.jumpDur);
     this.pos.x = j.fx + (j.tx - j.fx) * u;
     this.pos.z = j.fz + (j.tz - j.fz) * u;
     const base = j.fy + (j.ty - j.fy) * u;
-    this.pos.y = base + CONFIG.cat.jumpPeak * 4 * u * (1 - u);
+    this.pos.y = base + SOLO.cat.jumpPeak * 4 * u * (1 - u);
     if (u >= 1) {
       this.pos.y = j.ty;
       this.vy = 0;
@@ -233,7 +572,7 @@ export class Cat {
   private integrateVertical(dt: number) {
     const ground = this.room.supportHeightAt(this.pos.x, this.pos.z, this.pos.y);
     if (this.pos.y > ground + 0.02) {
-      this.vy += CONFIG.world.gravity * dt;
+      this.vy += SOLO.world.gravity * dt;
       this.pos.y += this.vy * dt;
       if (this.pos.y <= ground) {
         const impact = -this.vy;
@@ -266,7 +605,7 @@ export class Cat {
       ty: p.landingY,
       tz: p.landingZ,
     };
-    this.jumpCd = CONFIG.cat.jumpCd;
+    this.jumpCd = SOLO.cat.jumpCd;
     this.pendingJump = null;
     this.path.length = 0;
     this.stuckT = 0;
@@ -290,7 +629,7 @@ export class Cat {
       this.telegraph.visible = false;
       return;
     }
-    const k = Math.min(1, this.t / CONFIG.cat.pounceWindup);
+    const k = Math.min(1, this.t / SOLO.cat.pounceWindup);
     this.telegraph.visible = true;
     this.telegraph.position.set(
       this.pos.x + this.pounceDir.x * 0.9,
@@ -303,22 +642,11 @@ export class Cat {
 
   // ---------------- 状态 ----------------
 
-  private tickPatrol(dt: number, players: Player[]) {
+  private tickPatrol(dt: number, player: Player | null) {
     this.refreshBored();
-    const seen = this.findVisible(players);
+    const seen = this.trySeePlayer(player);
     if (seen) {
-      this.state = 'CHASE';
-      this.target = seen;
-      this.lostT = 0;
-      this.t = 0;
-      if (this.alertCd <= 0) {
-        this.alertCd = 2.5;
-        const bp = seen.ball.position;
-        const d = Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z);
-        if (d > 4.5) catVoice.yowl();
-        else catVoice.trill();
-        this.model.voice('chirp');
-      }
+      this.beginChase(seen);
       return;
     }
 
@@ -335,22 +663,94 @@ export class Cat {
       this.pickGoal();
     }
     // 在平台上巡逻时朝目标走，离开边缘后由重力落回地面
-    if (this.pos.y > 0.3) this.moveToward(this.goal.x, this.goal.z, CONFIG.cat.patrolSpeed, dt, 0.4);
-    else this.navigate(this.goal.x, this.goal.z, CONFIG.cat.patrolSpeed, dt, 0.4);
+    if (this.pos.y > 0.3) this.moveToward(this.goal.x, this.goal.z, SOLO.cat.patrolSpeed, dt, 0.4);
+    else this.navigate(this.goal.x, this.goal.z, SOLO.cat.patrolSpeed, dt, 0.4);
   }
 
-  private tickChase(dt: number, players: Player[]) {
-    let p = this.target;
+  private beginChase(target: Player) {
+    this.state = 'CHASE';
+    this.target = target;
+    this.lostT = 0;
+    this.t = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+    this.plan = null;
+    this.planKey = '';
+    this.planT = 0;
+    this.pendingJump = null;
+    this.investigateT = 0;
+    this.lastHeard = target.ball.position.clone().setY(0);
+    if (this.alertCd <= 0) {
+      this.alertCd = 2.5;
+      const bp = target.ball.position;
+      const d = Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z);
+      if (d > 4.5) catVoice.yowl();
+      else catVoice.trill();
+      this.model.voice('chirp');
+    }
+  }
+
+  /** 进入调查状态：前往 lastHeard 并张望 */
+  private enterInvestigate() {
+    catVoice.purrStop();
+    this.state = 'INVESTIGATE';
+    this.target = null;
+    this.playTarget = null;
+    this.t = 0;
+    this.lostT = 0;
+    this.investigateT = 0;
+    this.unreachableT = 0;
+    this.stuckT = 0;
+    this.stuckCount = 0;
+    this.path.length = 0;
+    this.repathT = 0;
+    this.plan = null;
+    this.planKey = '';
+    this.planT = 0;
+    this.pendingJump = null;
+    this.jump = null;
+    this.telegraph.visible = false;
+  }
+
+  private tickInvestigate(dt: number, player: Player | null) {
+    const seen = this.trySeePlayer(player);
+    if (seen) {
+      this.beginChase(seen);
+      return;
+    }
+    if (!this.lastHeard) {
+      this.toPatrol();
+      return;
+    }
+    // 噪音源在高处家具上时，走到最近的可达地面点停下张望
+    const snapped = this.nav.nearestWalkable(this.lastHeard.x, this.lastHeard.z, 4);
+    const tx = snapped ? snapped.x : this.lastHeard.x;
+    const tz = snapped ? snapped.z : this.lastHeard.z;
+    const dx = tx - this.pos.x;
+    const dz = tz - this.pos.z;
+    const dist = Math.hypot(dx, dz);
+    if (dist <= SOLO.cat.investigateArrive) {
+      this.investigateT += dt;
+      // 原地左右张望
+      this.yaw += Math.sin(this.t * 2.4) * dt * 1.5;
+      if (this.investigateT >= SOLO.cat.investigateLookTime) this.toPatrol();
+      return;
+    }
+    this.investigateT = 0;
+    if (this.pos.y > 0.3) {
+      this.moveToward(tx, tz, SOLO.cat.investigateSpeed, dt, 0.3);
+    } else {
+      this.navigate(tx, tz, SOLO.cat.investigateSpeed, dt, 0.3);
+    }
+  }
+
+  private tickChase(dt: number, player: Player | null) {
+    const p = this.target;
     if (!p || !p.alive || p.held) {
       this.toPatrol();
       return;
     }
-    if (!this.canSee(p)) {
-      const closer = this.findVisible(players);
-      if (closer) this.target = closer;
-    }
-    p = this.target;
-    if (!p) {
+    if (player && p !== player) {
       this.toPatrol();
       return;
     }
@@ -366,9 +766,17 @@ export class Cat {
       return;
     }
 
-    this.lostT = this.canSee(p) ? 0 : this.lostT + dt;
-    if (this.lostT > 2.2) {
-      this.toPatrol();
+    const visible = this.canSee(p);
+    if (visible) {
+      this.lostT = 0;
+      if (!this.lastHeard) this.lastHeard = new THREE.Vector3(bp.x, 0, bp.z);
+      else this.lastHeard.set(bp.x, 0, bp.z);
+    } else {
+      this.lostT += dt;
+    }
+    if (this.lostT > SOLO.cat.loseTime) {
+      if (this.lastHeard) this.enterInvestigate();
+      else this.toPatrol();
       return;
     }
 
@@ -379,10 +787,17 @@ export class Cat {
     // 空中下落阶段：只做水平修正，落地后继续按表面图追击
     if (!supported) {
       if (dist > 1e-3) {
-        this.moveSafely(dx / dist, dz / dist, Math.min(CONFIG.cat.chaseSpeed * 0.6 * dt, dist));
+        this.moveSafely(dx / dist, dz / dist, Math.min(SOLO.cat.chaseSpeed * 0.6 * dt, dist));
         this.faceDir(dx / dist, dz / dist, dt, 10);
       }
-      if (!p.held && dy <= CONFIG.cat.catchHeight && dy >= -2 && dist < CONFIG.cat.catchRadius * 0.75) {
+      if (
+        !p.held &&
+        !this.playerCanStun &&
+        !this.playerBig &&
+        dy <= SOLO.cat.catchHeight &&
+        dy >= -2 &&
+        dist < SOLO.cat.catchRadius * 0.75
+      ) {
         this.catch(p);
       }
       return;
@@ -415,12 +830,19 @@ export class Cat {
     }
 
     // 贴到目标身边直接抓住
-    if (!p.held && dy <= CONFIG.cat.catchHeight && dy >= -0.35 && dist < CONFIG.cat.catchRadius * 0.75) {
+    if (
+      !p.held &&
+      !this.playerCanStun &&
+      !this.playerBig &&
+      dy <= SOLO.cat.catchHeight &&
+      dy >= -0.35 &&
+      dist < SOLO.cat.catchRadius * 0.75
+    ) {
       this.catch(p);
       return;
     }
 
-    if (dy <= CONFIG.cat.catchHeight && dist < CONFIG.cat.pounceRange && this.pounceCd <= 0 && dist > 1e-3) {
+    if (dy <= SOLO.cat.catchHeight && dist < SOLO.cat.pounceRange && this.pounceCd <= 0 && dist > 1e-3) {
       this.state = 'POUNCE';
       this.pouncePhase = 'windup';
       this.t = 0;
@@ -432,10 +854,10 @@ export class Cat {
     }
 
     if (targetSurface === 0) {
-      this.navigate(bp.x, bp.z, CONFIG.cat.chaseSpeed, dt, 0.45);
+      this.navigate(bp.x, bp.z, SOLO.cat.chaseSpeed, dt, 0.45);
     } else if (dist > 0.45) {
       // 同平台追击：限制在平台范围内，避免直线追出边缘
-      this.steerOnSurface(curSurface, bp.x, bp.z, CONFIG.cat.chaseSpeed, dt, 0.45);
+      this.steerOnSurface(curSurface, bp.x, bp.z, SOLO.cat.chaseSpeed, dt, 0.45);
     }
   }
 
@@ -453,7 +875,7 @@ export class Cat {
     if (this.planKey !== key || this.planT <= 0 || !this.plan || this.plan.length === 0) {
       if (this.planKey !== key) this.pendingJump = null;
       this.planKey = key;
-      this.planT = CONFIG.cat.repathInterval;
+      this.planT = SOLO.cat.repathInterval;
       this.plan = this.planner.plan(curSurface, targetSurface) ?? [];
     }
     const edge = this.plan[0];
@@ -479,7 +901,7 @@ export class Cat {
       const tx = clamp(bp.x, next.x0 + 0.05, next.x1 - 0.05);
       const tz = clamp(bp.z, next.z0 + 0.05, next.z1 - 0.05);
       // 朝下一块平台内部走，跨过重叠边缘后由表面检测自动切换
-      this.moveToward(tx, tz, CONFIG.cat.chaseSpeed, dt, 0);
+      this.moveToward(tx, tz, SOLO.cat.chaseSpeed, dt, 0);
       return;
     }
 
@@ -498,7 +920,7 @@ export class Cat {
       const ddz = wz - this.pos.z;
       const l = Math.hypot(ddx, ddz);
       if (l > 1e-3) {
-        this.moveSafely(ddx / l, ddz / l, Math.min(CONFIG.cat.chaseSpeed * dt, l));
+        this.moveSafely(ddx / l, ddz / l, Math.min(SOLO.cat.chaseSpeed * dt, l));
         this.faceDir(ddx / l, ddz / l, dt, 10);
       }
       return;
@@ -531,9 +953,9 @@ export class Cat {
     const pj = this.pendingJump;
     const toTakeoff = Math.hypot(pj.takeoffX - this.pos.x, pj.takeoffZ - this.pos.z);
     if (edge.from === 0) {
-      this.navigate(pj.takeoffX, pj.takeoffZ, CONFIG.cat.chaseSpeed, dt, 0.22);
+      this.navigate(pj.takeoffX, pj.takeoffZ, SOLO.cat.chaseSpeed, dt, 0.22);
     } else {
-      this.steerOnSurface(curSurface, pj.takeoffX, pj.takeoffZ, CONFIG.cat.chaseSpeed, dt, 0.15);
+      this.steerOnSurface(curSurface, pj.takeoffX, pj.takeoffZ, SOLO.cat.chaseSpeed, dt, 0.15);
     }
     if (this.jumpCd <= 0 && toTakeoff <= 0.3) {
       this.startJump(pj);
@@ -549,7 +971,7 @@ export class Cat {
 
     if (this.pouncePhase === 'windup') {
       this.faceDir(this.pounceDir.x, this.pounceDir.z, dt, 18);
-      if (this.t >= CONFIG.cat.pounceWindup) {
+      if (this.t >= SOLO.cat.pounceWindup) {
         this.pouncePhase = 'dash';
         this.t = 0;
         catVoice.hiss();
@@ -560,24 +982,26 @@ export class Cat {
       return;
     }
 
-    const speed = CONFIG.cat.pounceDist / CONFIG.cat.pounceDash;
+    const speed = SOLO.cat.pounceDist / SOLO.cat.pounceDash;
     this.moveSafely(this.pounceDir.x, this.pounceDir.z, speed * dt);
 
     const bp = p.ball.position;
     const dy = bp.y - p.ball.radius - this.pos.y;
     if (
       !p.held &&
-      dy <= CONFIG.cat.catchHeight &&
+      !this.playerCanStun &&
+      !this.playerBig &&
+      dy <= SOLO.cat.catchHeight &&
       dy >= -2 &&
-      Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z) < CONFIG.cat.catchRadius
+      Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z) < SOLO.cat.catchRadius
     ) {
       this.catch(p);
       return;
     }
 
-    if (this.t >= CONFIG.cat.pounceDash) {
-      this.pounceCd = CONFIG.cat.pounceCd;
-      this.recoverT = CONFIG.cat.pounceRecover;
+    if (this.t >= SOLO.cat.pounceDash) {
+      this.pounceCd = SOLO.cat.pounceCd;
+      this.recoverT = SOLO.cat.pounceRecover;
       this.state = 'CHASE';
       this.t = 0;
       catVoice.pain();
@@ -610,7 +1034,7 @@ export class Cat {
       catVoice.toy();
     }
 
-    if (this.t >= CONFIG.cat.playDuration) {
+    if (this.t >= SOLO.cat.playDuration) {
       this.playTarget = null;
       catVoice.purrStop();
       catVoice.meow(0.1);
@@ -618,7 +1042,7 @@ export class Cat {
       this.onPlayEnd?.(p, this.pos, this.playWasExposed);
       this.target = null;
       this.bored = p;
-      this.boredT = CONFIG.cat.boredCooldown;
+      this.boredT = SOLO.cat.boredCooldown;
       this.state = 'RETREAT';
       this.t = 0;
       this.pounceCd = 2;
@@ -637,7 +1061,7 @@ export class Cat {
     const dx = this.pos.x - bp.x;
     const dz = this.pos.z - bp.z;
     const dist = Math.hypot(dx, dz);
-    if (dist >= CONFIG.cat.boredDistance) {
+    if (dist >= SOLO.cat.boredDistance) {
       // 已经拉开距离就结束撤离，但仍保持对该玩家的厌烦倒计时
       this.toPatrol();
       return;
@@ -645,22 +1069,19 @@ export class Cat {
     const ux = dx / dist;
     const uz = dz / dist;
     if (this.pos.y > 0.3) {
-      this.moveToward(this.pos.x + ux * 1.2, this.pos.z + uz * 1.2, CONFIG.cat.retreatSpeed, dt, 0);
+      this.moveToward(this.pos.x + ux * 1.2, this.pos.z + uz * 1.2, SOLO.cat.retreatSpeed, dt, 0);
     } else {
       this.navigate(
         this.pos.x + ux * 1.2,
         this.pos.z + uz * 1.2,
-        CONFIG.cat.retreatSpeed,
+        SOLO.cat.retreatSpeed,
         dt,
         0,
       );
     }
-    if (this.t >= CONFIG.cat.boredDuration) {
-      // 撤离超时也先巡逻，但在真正拉开距离前仍忽略这个目标。
-      this.target = null;
-      this.state = 'PATROL';
-      this.t = 0;
-      this.patrolTimer = 0;
+    if (this.t >= SOLO.cat.boredDuration) {
+      // 撤离超时也转为巡逻，但厌烦倒计时结束前仍忽略这个玩家。
+      this.toPatrol();
     }
   }
 
@@ -675,12 +1096,20 @@ export class Cat {
   private catch(p: Player) {
     this.state = 'PLAY';
     this.t = 0;
+    this.target = p;
+    this.lastHeard = null;
+    this.path.length = 0;
+    this.plan = null;
+    this.planKey = '';
+    this.pendingJump = null;
+    this.jump = null;
+    this.telegraph.visible = false;
     this.playTarget = p;
     this.playWasExposed = p.exposed;
     p.held = true;
     p.casting = null;
     // 被猫攻击有几率露出线头
-    if (Math.random() < CONFIG.cat.exposeChance) p.setExposed(true);
+    if (Math.random() < SOLO.cat.exposeChance) p.setExposed(true);
     p.ball.beginHold();
     sfx.caught();
     catVoice.growl();
@@ -692,13 +1121,149 @@ export class Cat {
     this.onCatch?.(p);
   }
 
+  /**
+   * 玩家达到撞晕体型后的行为：
+   * - 中止追击/扑击/调查，不再把玩家当作猎物；
+   * - 预测毛线球滚动路径，提前向路径侧方闪避，远离滚动路径或贴近的大球。
+   */
+  private handleBigBallBehavior(player: Player | null) {
+    if (!this.playerBig) return;
+
+    // 已经发起攻击或正在调查的猫立刻放弃目标
+    if (this.state === 'CHASE' || this.state === 'POUNCE' || this.state === 'INVESTIGATE') {
+      this.jump = null;
+      this.vy = 0;
+      this.telegraph.visible = false;
+      this.toPatrol();
+    }
+    if (!player) return;
+    if (this.state === 'PLAY' || this.state === 'STUNNED' || this.state === 'SLEEP') return;
+
+    const bp = player.ball.position;
+    const r = player.ball.radius;
+    let dx = this.pos.x - bp.x;
+    let dz = this.pos.z - bp.z;
+    let dist = Math.hypot(dx, dz);
+    if (dist < 1e-3) {
+      dx = Math.sin(this.yaw + Math.PI);
+      dz = Math.cos(this.yaw + Math.PI);
+      dist = 1;
+    }
+    const awayX = dx / dist;
+    const awayZ = dz / dist;
+
+    const lin = player.ball.body.linvel();
+    const speed = Math.hypot(lin.x, lin.z);
+    const clearance = r + SOLO.cat.bodyRadius + SOLO.cat.dodgeClearance;
+    const near = r + SOLO.cat.dodgeProximity;
+
+    let movingThreat = false;
+    if (speed > 0.35) {
+      const dirX = lin.x / speed;
+      const dirZ = lin.z / speed;
+      const relX = this.pos.x - bp.x;
+      const relZ = this.pos.z - bp.z;
+      const proj = relX * dirX + relZ * dirZ;
+      const lateral = relX * -dirZ + relZ * dirX;
+      const tHit = proj / speed;
+      if (proj > -0.05 && tHit <= SOLO.cat.dodgeLookahead && Math.abs(lateral) <= clearance) {
+        movingThreat = true;
+      }
+    }
+    const threatened = movingThreat || dist <= near;
+    if (!threatened) return;
+
+    const candidates: { x: number; z: number }[] = [];
+    if (movingThreat) {
+      const dirX = lin.x / speed;
+      const dirZ = lin.z / speed;
+      const relX = this.pos.x - bp.x;
+      const relZ = this.pos.z - bp.z;
+      const lateral = relX * -dirZ + relZ * dirX;
+      const side = lateral >= 0 ? 1 : -1;
+      const latX = -dirZ * side;
+      const latZ = dirX * side;
+      // 优先向滚动路径的侧方躲，其次侧后方，另一侧作为被墙挡住时的备选
+      candidates.push({ x: latX, z: latZ });
+      candidates.push({ x: latX + awayX * 0.6, z: latZ + awayZ * 0.6 });
+      candidates.push({ x: -latX, z: -latZ });
+      candidates.push({ x: -latX + awayX * 0.6, z: -latZ + awayZ * 0.6 });
+    } else {
+      const rot = 0.7;
+      const cos = Math.cos(rot);
+      const sin = Math.sin(rot);
+      candidates.push({ x: awayX, z: awayZ });
+      candidates.push({ x: awayX * cos - awayZ * sin, z: awayX * sin + awayZ * cos });
+      candidates.push({ x: awayX * cos + awayZ * sin, z: -awayX * sin + awayZ * cos });
+      candidates.push({ x: -awayZ, z: awayX });
+      candidates.push({ x: awayZ, z: -awayX });
+    }
+
+    let dirX = awayX;
+    let dirZ = awayZ;
+    for (const c of candidates) {
+      const len = Math.hypot(c.x, c.z);
+      if (len < 0.2) continue;
+      const nx = c.x / len;
+      const nz = c.z / len;
+      const tx = this.pos.x + nx * 0.95;
+      const tz = this.pos.z + nz * 0.95;
+      if (tx < 0.35 || tx > W - 0.35 || tz < 0.35 || tz > D - 0.35) continue;
+      if (!this.room.isFreeForCat(tx, tz, SOLO.cat.agentRadius)) continue;
+      dirX = nx;
+      dirZ = nz;
+      break;
+    }
+
+    if (this.state !== 'DODGE') {
+      catVoice.purrStop();
+      this.state = 'DODGE';
+      this.target = null;
+      this.playTarget = null;
+      this.lastHeard = null;
+      this.jump = null;
+      this.vy = 0;
+      this.t = 0;
+      this.lostT = 0;
+      this.stuckT = 0;
+      this.stuckCount = 0;
+      this.path.length = 0;
+      this.repathT = 0;
+      this.plan = null;
+      this.planKey = '';
+      this.planT = 0;
+      this.pendingJump = null;
+      this.telegraph.visible = false;
+    }
+    this.dodgeDir.set(dirX, dirZ);
+    this.dodgeT = SOLO.cat.dodgeTime;
+  }
+
+  private tickDodge(dt: number) {
+    this.dodgeT -= dt;
+    if (this.dodgeT <= 0) {
+      this.toPatrol();
+      return;
+    }
+    this.moveToward(
+      this.pos.x + this.dodgeDir.x,
+      this.pos.z + this.dodgeDir.y,
+      SOLO.cat.dodgeSpeed,
+      dt,
+      0.04,
+    );
+  }
+
   private toPatrol() {
     catVoice.purrStop();
     this.state = 'PATROL';
     this.target = null;
     this.playTarget = null;
+    this.lastHeard = null;
     this.t = 0;
     this.lostT = 0;
+    this.wakeT = 0;
+    this.investigateT = 0;
     this.patrolTimer = 0;
     this.unreachableT = 0;
     this.stuckT = 0;
@@ -709,38 +1274,31 @@ export class Cat {
     this.planKey = '';
     this.planT = 0;
     this.pendingJump = null;
+    this.telegraph.visible = false;
   }
 
   // ---------------- 感知 ----------------
 
-  private findVisible(players: Player[]): Player | null {
-    let best: Player | null = null;
-    let bestD = Infinity;
-    for (const p of players) {
-      if (!p.alive || p.held || p === this.bored) continue;
-      if (!this.canSee(p)) continue;
-      const bp = p.ball.position;
-      const d = Math.hypot(bp.x - this.pos.x, bp.z - this.pos.z);
-      if (d < bestD) {
-        bestD = d;
-        best = p;
-      }
-    }
-    return best;
+  private trySeePlayer(player: Player | null): Player | null {
+    if (!player || !player.alive || player.held || player === this.bored) return null;
+    // 玩家体型达到撞晕门槛后，猫不会再主动追击
+    if (this.playerBig) return null;
+    if (this.wakeGraceT > 0) return null;
+    return this.canSee(player) ? player : null;
   }
 
   private canSee(p: Player): boolean {
     const bp = p.ball.position;
     // 墙高范围内的高处目标都能看见，是否可达交给表面图判断
-    if (bp.y - p.ball.radius - this.pos.y > CONFIG.cat.sightHeight) return false;
+    if (bp.y - p.ball.radius - this.pos.y > SOLO.cat.sightHeight) return false;
 
     const dx = bp.x - this.pos.x;
     const dz = bp.z - this.pos.z;
     const dist = Math.hypot(dx, dz);
-    if (dist > CONFIG.cat.sight || dist < 1e-3) return false;
+    if (dist > SOLO.cat.sight || dist < 1e-3) return false;
 
     const fwdDot = (dx / dist) * Math.sin(this.yaw) + (dz / dist) * Math.cos(this.yaw);
-    if (fwdDot < Math.cos((CONFIG.cat.fov * Math.PI) / 360)) return false;
+    if (fwdDot < Math.cos((SOLO.cat.fov * Math.PI) / 360)) return false;
 
     const origin = { x: this.pos.x, y: this.pos.y + 0.55, z: this.pos.z };
     let ax = bp.x - origin.x;
@@ -775,7 +1333,7 @@ export class Cat {
 
     this.repathT -= dt;
     if (this.path.length === 0 || this.repathT <= 0) {
-      this.repathT = CONFIG.cat.repathInterval;
+      this.repathT = SOLO.cat.repathInterval;
       const path = this.nav.findPath(this.pos.x, this.pos.z, tx, tz);
       this.path = path ?? [];
       this.pathIndex = 0;
@@ -831,7 +1389,7 @@ export class Cat {
     const moved = Math.hypot(this.pos.x - beforeX, this.pos.z - beforeZ);
     if (moved < speed * dt * 0.3) {
       this.stuckT += dt;
-      if (this.stuckT >= CONFIG.cat.stuckLimit) {
+      if (this.stuckT >= SOLO.cat.stuckLimit) {
         this.stuckT = 0;
         this.stuckCount++;
         this.path.length = 0;
@@ -839,7 +1397,10 @@ export class Cat {
         if (this.stuckCount >= 3) {
           this.stuckCount = 0;
           if (this.state === 'PATROL') this.pickGoal();
-          else this.toPatrol();
+          else if (this.state === 'GO_SLEEP' || this.state === 'INVESTIGATE') {
+            this.path.length = 0;
+            this.repathT = 0;
+          } else this.toPatrol();
         }
       }
     } else {
@@ -891,7 +1452,7 @@ export class Cat {
       // 站在平台上时抬高探测球，避免被同一件家具的靠背/边缘误判为障碍
       { x, y: this.pos.y + (this.pos.y > 0.3 ? 0.5 : 0.36), z },
       { x: 0, y: 0, z: 0, w: 1 },
-      new RAPIER.Ball(CONFIG.cat.agentRadius),
+      new RAPIER.Ball(SOLO.cat.agentRadius),
       (collider) => {
         if (collider.parent()?.isFixed()) {
           blocked = true;
@@ -918,7 +1479,7 @@ export class Cat {
       if (!p) break;
       if (Math.hypot(p.x - this.pos.x, p.z - this.pos.z) < 1.5) continue;
       this.goal.set(p.x, 0, p.z);
-      this.patrolTimer = CONFIG.cat.patrolMin + Math.random() * (CONFIG.cat.patrolMax - CONFIG.cat.patrolMin);
+      this.patrolTimer = SOLO.cat.patrolMin + Math.random() * (SOLO.cat.patrolMax - SOLO.cat.patrolMin);
       this.path.length = 0;
       this.repathT = 0;
       return;

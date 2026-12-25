@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CONFIG } from './config';
 import { Room } from './scene/room';
 import { Controls } from './input/controls';
 import { FollowCamera } from './camera/followCamera';
@@ -13,9 +12,46 @@ import { MultiplayerGame } from './client/multiplayer';
 import { sfx } from './audio/sfx';
 import { catVoice } from './audio/catVoice';
 import { music } from './audio/music';
+import { SOLO } from './config.solo';
 import './style.css';
 
 const FIXED_DT = 1 / 60;
+let rapierReady = false;
+let activeSoloDispose: (() => void) | null = null;
+
+async function ensureRapier() {
+  if (rapierReady) return;
+  await RAPIER.init();
+  rapierReady = true;
+}
+
+function disposeObjectTree(root: THREE.Object3D) {
+  root.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    try {
+      mesh.geometry?.dispose?.();
+    } catch {
+      // ignore
+    }
+    const raw = (mesh as unknown as { material?: THREE.Material | THREE.Material[] }).material;
+    const mats = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    for (const mat of mats) {
+      const anyMat = mat as unknown as Record<string, { dispose?: () => void }>;
+      for (const key of ['map', 'alphaMap', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+        try {
+          anyMat[key]?.dispose?.();
+        } catch {
+          // ignore
+        }
+      }
+      try {
+        mat.dispose?.();
+      } catch {
+        // ignore
+      }
+    }
+  });
+}
 
 async function boot() {
   // 用户首次交互时解锁 WebAudio
@@ -31,18 +67,20 @@ async function boot() {
     if (isMultiplayer) {
       startMultiplayerGame(networkClient);
     } else {
-      startSoloGame();
+      void startSoloGame(lobby);
     }
   });
 
   lobby.show();
 }
 
-/** 单人模式（原逻辑） */
-async function startSoloGame() {
-  const loading = document.getElementById('loading')!;
-  await RAPIER.init();
-  loading.remove();
+/** 单人模式：对齐抖音小游戏单机玩法（多猫、噪音、疲劳睡眠、推动小物件、雷达与撞晕通关） */
+async function startSoloGame(lobby: LobbyUI) {
+  activeSoloDispose?.();
+  activeSoloDispose = null;
+
+  await ensureRapier();
+  document.getElementById('loading')?.remove();
 
   // ---------- 渲染器 ----------
   const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
@@ -59,7 +97,7 @@ async function startSoloGame() {
   scene.background = new THREE.Color(0x232833);
   scene.fog = new THREE.Fog(0x232833, 24, 52);
 
-  const camera = new THREE.PerspectiveCamera(58, window.innerWidth / window.innerHeight, 0.05, 80);
+  const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.05, 80);
 
   scene.add(new THREE.HemisphereLight(0xe8f0ff, 0x5c4a36, 0.9));
 
@@ -82,22 +120,22 @@ async function startSoloGame() {
   scene.add(fill);
 
   // ---------- 物理世界 ----------
-  const world = new RAPIER.World({ x: 0, y: CONFIG.world.gravity, z: 0 });
+  const world = new RAPIER.World({ x: 0, y: SOLO.world.gravity, z: 0 });
   world.timestep = FIXED_DT;
 
   const room = new Room(world, scene);
 
   const params = new URLSearchParams(location.search);
-  const paramDuration = Number(params.get('m'));
-  const duration = paramDuration > 0 ? paramDuration : CONFIG.match.duration;
-  const bots = params.has('bots') ? Math.max(0, Math.min(5, Number(params.get('bots')))) : 1;
+  const rawCats = Number(params.get('cats'));
+  const catCount = rawCats === 2 || rawCats === 3 ? rawCats : undefined;
 
-  const game = new GameWorld(world, scene, room, bots, duration);
+  const game = new GameWorld(world, scene, room, catCount);
   music.start();
   catVoice.preload();
 
   // ---------- 输入 / 镜头 / HUD ----------
   const hud = new HUD();
+  hud.enableSoloHud();
   const controls = new Controls(renderer.domElement, hud.joyBase, hud.joyKnob);
   const followCam = new FollowCamera(camera);
 
@@ -115,16 +153,19 @@ async function startSoloGame() {
     if (key === '[') game.human.ball.takeOuterStrand();
   };
 
+  hud.onResetView = () => controls.resetView();
+  hud.onRestart = () => {
+    void startSoloGame(lobby);
+  };
+  hud.onLobby = () => {
+    activeSoloDispose?.();
+    activeSoloDispose = null;
+    lobby.show();
+  };
+
   game.onEnd = (res) => {
     music.stop();
-    const rows = res.ranking.map((p) => ({
-      name: p.name,
-      diameter: p.eliminated ? 0 : p.diameter,
-      you: p === game.human,
-      out: p.eliminated,
-    }));
-    const won = res.ranking[0] === game.human;
-    hud.showEnd(won ? '你赢了' : res.reason === 'time' ? '时间到' : '本局结束', rows);
+    hud.showSoloEnd(res);
   };
 
   // ---------- 主循环 ----------
@@ -137,8 +178,18 @@ async function startSoloGame() {
   let fps = 60;
   let fpsFrames = 0;
   let fpsTimer = 0;
+  let disposed = false;
+
+  const onResize = () => {
+    if (disposed) return;
+    camera.aspect = window.innerWidth / window.innerHeight;
+    camera.updateProjectionMatrix();
+    renderer.setSize(window.innerWidth, window.innerHeight);
+  };
+  window.addEventListener('resize', onResize);
 
   renderer.setAnimationLoop(() => {
+    if (disposed) return;
     const now = performance.now();
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
@@ -179,12 +230,17 @@ async function startSoloGame() {
     if (hasTarget) {
       followCam.update(dt, camTarget, camRadius, controls.yaw, controls.pitch, human.alive ? human.ball.speed : 0);
     }
+    room.updateWallCutaway(camera.position.x, camera.position.z, dt);
 
-    hud.setTimer(game.timeLeft);
+    hud.setElapsed(game.timeElapsed);
     hud.setExposed(human.alive && human.exposed);
     hud.setSkills(human.casting, human.cds, human.canUseCut, human.anchorId !== null);
     hud.setWindTarget(game.windHintText);
     hud.setToasts(game.toastsView);
+    hud.setCats(game.catsView);
+    hud.setRadar(camTarget.x, camTarget.z, controls.yaw);
+    hud.setNoise(game.noiseRatio, game.noiseRadius);
+    hud.setGrowth(human.diameter, SOLO.cat.stun.diameter);
     if (human.alive) {
       hud.set(
         human.diameter,
@@ -196,32 +252,33 @@ async function startSoloGame() {
       );
     }
 
-    // 背景音乐紧张度：猫越近越紧凑
-    const cp = game.cat.position;
-    const hp = human.ball.position;
-    const dist = Math.hypot(cp.x - hp.x, cp.z - hp.z);
-    let tension = 1 - dist / 9;
-    if (game.cat.state === 'CHASE') tension += 0.18;
-    else if (game.cat.state === 'POUNCE') tension += 0.32;
-    else if (game.cat.state === 'PLAY') tension += 0.1;
-    music.update(dt, Math.max(0, Math.min(1, tension)), !game.over);
+    music.update(dt, game.musicTension, !game.over);
 
     renderer.render(scene, camera);
   });
 
-  window.addEventListener('resize', () => {
-    camera.aspect = window.innerWidth / window.innerHeight;
-    camera.updateProjectionMatrix();
-    renderer.setSize(window.innerWidth, window.innerHeight);
-  });
+  activeSoloDispose = () => {
+    if (disposed) return;
+    disposed = true;
+    renderer.setAnimationLoop(null);
+    window.removeEventListener('resize', onResize);
+    music.stop();
+    catVoice.purrStop();
+    controls.dispose();
+    hud.dispose();
+    room.resetWallCutaway();
+    disposeObjectTree(scene);
+    renderer.dispose();
+    renderer.domElement.remove();
+  };
 }
 
 /** 联机模式 */
 async function startMultiplayerGame(networkClient: NetworkClient) {
-  const loading = document.getElementById('loading')!;
-  loading.textContent = '正在初始化联机模式...';
-  await RAPIER.init();
-  loading.remove();
+  activeSoloDispose?.();
+  activeSoloDispose = null;
+  document.getElementById('loading')?.remove();
+  await ensureRapier();
   const game = new MultiplayerGame(networkClient);
   game.start();
 }

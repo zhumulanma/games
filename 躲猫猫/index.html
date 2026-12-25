@@ -15,19 +15,47 @@
     <div id="loading">正在加载物理引擎…</div>
 
     <div id="hud">
-      <div id="stats">
-        <div class="row"><span class="k">直径</span><span class="v" id="d-diameter">0.30 m</span></div>
-        <div class="row"><span class="k">毛线</span><span class="v" id="d-yarn">6.0 m</span></div>
-        <div class="row"><span class="k">条数</span><span class="v" id="d-strands">1 根</span></div>
-        <div class="row"><span class="k">末根</span><span class="v" id="d-last">1.0 m</span></div>
-        <div class="row"><span class="k">速度</span><span class="v" id="d-speed">0.00 m/s</span></div>
-        <div class="row"><span class="k">FPS</span><span class="v" id="d-fps">--</span></div>
+      <div id="left-column">
+        <div id="stats">
+          <div class="row"><span class="k">直径</span><span class="v" id="d-diameter">0.34 m</span></div>
+          <div class="row"><span class="k">毛线</span><span class="v" id="d-yarn">6.0 m</span></div>
+          <div class="row"><span class="k">条数</span><span class="v" id="d-strands">6 根</span></div>
+          <div class="row"><span class="k">末根</span><span class="v" id="d-last">1.0 m</span></div>
+          <div class="row"><span class="k">速度</span><span class="v" id="d-speed">0.00 m/s</span></div>
+          <div class="row"><span class="k">FPS</span><span class="v" id="d-fps">--</span></div>
+        </div>
+
+        <div id="growth" class="panel hidden">
+          <div class="panel-head">
+            <span id="growth-label">成长目标</span>
+            <span id="growth-value">0.34/0.66</span>
+          </div>
+          <div class="bar"><div id="growth-fill" class="bar-fill"></div></div>
+        </div>
+
+        <div id="noise" class="panel hidden">
+          <span class="k">动静</span>
+          <div class="bar noise-bar"><div id="noise-fill" class="bar-fill"></div></div>
+          <span id="noise-value">0.0m</span>
+        </div>
       </div>
 
       <div id="timer">05:00</div>
+      <div id="stunned-pill" class="hidden">已晕 0/0</div>
       <div id="exposed" class="hidden">线头露出</div>
 
       <div id="toasts"></div>
+
+      <div id="right-column">
+        <div id="radar-panel">
+          <div class="radar-head">
+            <span id="radar-label">雷达 7m</span>
+            <button id="radar-reset" type="button">回正</button>
+          </div>
+          <canvas id="radar-canvas" width="204" height="204"></canvas>
+        </div>
+        <div id="cats"></div>
+      </div>
 
       <div id="joy-base"><div id="joy-knob"></div></div>
 
@@ -37,14 +65,19 @@
         <div class="skill" data-skill="tighten"><b>缩紧</b><small></small></div>
         <div class="skill" data-skill="relax" title="缠绕挂点后按住：放长绳距，慢慢拉开与挂点的距离"><b>放松</b><small></small></div>
         <div class="skill" data-skill="wind"><b>缠绕</b><small></small></div>
-        <div class="skill" data-skill="cut" title="露出线头、缠绕玩家或挂点中可用：丢掉队列最后一条毛线并缩小直径，同时解除缠绕/挂点连接"><b>断开</b><small></small></div>
+        <div class="skill" data-skill="cut" title="露出线头或挂点中可用：丢掉队列最后一条毛线并缩小直径，同时解除挂点连接"><b>断开</b><small></small></div>
       </div>
 
-      <div id="hint">左半屏移动 · 右半屏视角 · 「缠绕」可吸毛线、缠人、勾挂点 · 挂点后按住「缩紧」收线、「放松」放线</div>
+      <div id="hint">左半屏移动 · 右半屏视角 · 「缠绕」可吸毛线、勾挂点 · 挂点后按住「缩紧」收线、「放松」放线</div>
 
       <div id="endcard" class="hidden">
         <h2 id="end-title"></h2>
+        <p id="end-subtitle" class="hidden"></p>
         <ol id="end-list"></ol>
+        <div id="end-actions" class="hidden">
+          <button id="btn-restart" class="hud-btn primary" type="button">再来一局</button>
+          <button id="btn-lobby" class="hud-btn" type="button">返回主菜单</button>
+        </div>
         <div id="end-tip">刷新页面再来一局</div>
       </div>
     </div>
