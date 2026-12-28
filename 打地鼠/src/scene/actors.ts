@@ -536,122 +536,186 @@ export function createBossModel(): BossModel {
   const body = new THREE.Group();
   group.add(body);
 
-  const metal = new THREE.MeshPhysicalMaterial({
-    color: 0xa7b4bb,
-    roughness: 0.26,
-    metalness: 0.95,
-    clearcoat: 0.35,
-    clearcoatRoughness: 0.4,
-    emissive: 0x101a1e,
-    emissiveIntensity: 0.5,
+  // 程序化颗粒贴图：给锻铁、骨质与毛发增加细微凹凸，避免光滑塑料感
+  const grain = (() => {
+    const size = 64;
+    const data = new Uint8Array(size * size * 4);
+    let seed = 20261206;
+    for (let i = 0; i < size * size; i++) {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      const v = 110 + (seed % 128);
+      data[i * 4] = v;
+      data[i * 4 + 1] = v;
+      data[i * 4 + 2] = v;
+      data[i * 4 + 3] = 255;
+    }
+    const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  })();
+  const metal = new THREE.MeshStandardMaterial({
+    color: 0x5f686f,
+    roughness: 0.54,
+    metalness: 0.82,
   });
-  const metalDark = new THREE.MeshStandardMaterial({ color: 0x3d474d, roughness: 0.42, metalness: 0.9 });
-  const rust = new THREE.MeshStandardMaterial({ color: 0xa5673b, roughness: 0.86, metalness: 0.35 });
-  const bone = new THREE.MeshStandardMaterial({ color: 0xb6a98d, roughness: 0.68, metalness: 0.04 });
-  const fur = new THREE.MeshStandardMaterial({ color: 0x574c43, roughness: 0.96, metalness: 0.01 });
-  const furDark = new THREE.MeshStandardMaterial({ color: 0x332d29, roughness: 0.98, metalness: 0.01 });
-  const flesh = new THREE.MeshStandardMaterial({ color: 0x9c6a61, roughness: 0.86, metalness: 0.03 });
-  const earInner = new THREE.MeshStandardMaterial({ color: 0x5d3a35, roughness: 0.9, metalness: 0.02 });
-  const gum = new THREE.MeshStandardMaterial({ color: 0x6b3a3a, roughness: 0.72, metalness: 0.03 });
-  const leather = new THREE.MeshStandardMaterial({ color: 0x3a2a22, roughness: 0.9, metalness: 0.08 });
-  const toothMat = new THREE.MeshStandardMaterial({ color: 0xd7c7a2, roughness: 0.46, metalness: 0.03 });
+  const armor = new THREE.MeshStandardMaterial({
+    color: 0x4c555b,
+    roughness: 0.62,
+    metalness: 0.74,
+  });
+  const metalDark = new THREE.MeshStandardMaterial({
+    color: 0x262c30,
+    roughness: 0.64,
+    metalness: 0.74,
+  });
+  const faceSteel = new THREE.MeshStandardMaterial({
+    color: 0x8e979d,
+    roughness: 0.38,
+    metalness: 0.86,
+  });
+  const rust = new THREE.MeshStandardMaterial({ color: 0x6d432a, roughness: 0.86, metalness: 0.28 });
+  const ribMat = new THREE.MeshStandardMaterial({ color: 0x3f362f, roughness: 0.76, metalness: 0.4 });
+  const bone = new THREE.MeshStandardMaterial({ color: 0xbdaf90, roughness: 0.68, metalness: 0.03, bumpMap: grain, bumpScale: 0.008 });
+  const fur = new THREE.MeshStandardMaterial({ color: 0x423830, roughness: 0.98, metalness: 0.0, bumpMap: grain, bumpScale: 0.02 });
+  const furMid = new THREE.MeshStandardMaterial({ color: 0x56483d, roughness: 0.97, metalness: 0.0, bumpMap: grain, bumpScale: 0.02 });
+  const furDark = new THREE.MeshStandardMaterial({ color: 0x241f1c, roughness: 0.98, metalness: 0.0, bumpMap: grain, bumpScale: 0.02 });
+  const flesh = new THREE.MeshStandardMaterial({ color: 0x8f6058, roughness: 0.88, metalness: 0.02 });
+  const earInner = new THREE.MeshStandardMaterial({ color: 0x6b403a, roughness: 0.9, metalness: 0.02 });
+  const gum = new THREE.MeshStandardMaterial({ color: 0x563030, roughness: 0.78, metalness: 0.03 });
+  const leather = new THREE.MeshStandardMaterial({ color: 0x2e211a, roughness: 0.92, metalness: 0.06 });
+  const wood = new THREE.MeshStandardMaterial({ color: 0x4a3323, roughness: 0.88, metalness: 0.02, bumpMap: grain, bumpScale: 0.008 });
+  const toothMat = new THREE.MeshStandardMaterial({ color: 0xddcfa8, roughness: 0.4, metalness: 0.03 });
   const socketMat = new THREE.MeshStandardMaterial({ color: 0x101416, roughness: 0.75, metalness: 0.2 });
-  const clawMat = new THREE.MeshStandardMaterial({ color: 0x292522, roughness: 0.38, metalness: 0.55 });
+  const clawMat = new THREE.MeshStandardMaterial({ color: 0x231f1c, roughness: 0.38, metalness: 0.55 });
   const eyeMat = new THREE.MeshBasicMaterial({ color: 0xe02a1c, toneMapped: false });
 
-  // 骨盆：圆润骨架 + 髋部装甲带
-  const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.72, 24, 18), metalDark);
-  pelvis.scale.set(1.05, 0.62, 0.86);
+  // 骨盆：深色铁骨 + 皮革腰带与锻铁扣，髋部覆毛柔化硬边
+  const pelvis = new THREE.Mesh(new THREE.SphereGeometry(0.7, 24, 18), metalDark);
+  pelvis.scale.set(1.02, 0.62, 0.86);
   pelvis.position.y = 1.55;
   body.add(pelvis);
-  const hipBand = new THREE.Mesh(new THREE.CylinderGeometry(0.6, 0.68, 0.24, 20, 1, true), rust);
-  hipBand.position.y = 1.43;
+  const hipBand = new THREE.Mesh(new THREE.CylinderGeometry(0.62, 0.68, 0.2, 20, 1, true), leather);
+  hipBand.position.y = 1.45;
   body.add(hipBand);
+  const buckle = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.16, 0.07), rust);
+  buckle.position.set(0, 1.45, 0.57);
+  body.add(buckle);
+  const buckleCore = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.08, 0.03), metal);
+  buckleCore.position.set(0, 1.45, 0.61);
+  body.add(buckleCore);
   for (const side of [-1, 1]) {
-    const hipPlate = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.38, 0.14), metal);
-    hipPlate.position.set(side * 0.48, 1.52, 0.42);
-    hipPlate.rotation.y = side * 0.35;
+    const hipPlate = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.36, 0.12), armor);
+    hipPlate.position.set(side * 0.47, 1.52, 0.36);
+    hipPlate.rotation.y = side * 0.42;
     body.add(hipPlate);
+    const hipFur = new THREE.Mesh(new THREE.SphereGeometry(0.24, 14, 10), fur);
+    hipFur.scale.set(0.85, 0.8, 1.0);
+    hipFur.position.set(side * 0.5, 1.62, -0.14);
+    body.add(hipFur);
   }
 
-  // 脊柱与椎节
-  const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 1.46, 12), metal);
-  spine.position.set(0, 2.3, -0.02);
+  // 脊柱：分节铁骨，藏在背毛之下
+  const spine = new THREE.Mesh(new THREE.CylinderGeometry(0.1, 0.14, 1.4, 10), metalDark);
+  spine.position.set(0, 2.3, -0.1);
   body.add(spine);
-  for (let i = 0; i < 6; i++) {
-    const vertebra = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.034, 6, 14), rust);
+  for (let i = 0; i < 4; i++) {
+    const vertebra = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.03, 6, 14), ribMat);
     vertebra.rotation.x = Math.PI / 2;
-    vertebra.position.set(0, 1.74 + i * 0.18, -0.02);
+    vertebra.position.set(0, 1.86 + i * 0.3, -0.12);
     body.add(vertebra);
   }
 
-  // 胸腔：圆弧胸廓 + 分层装甲
-  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.66, 24, 18), metalDark);
+  // 胸腔：覆毛的躯体 + 深色锻造胸甲
+  const chest = new THREE.Mesh(new THREE.SphereGeometry(0.66, 24, 18), furDark);
   chest.scale.set(0.95, 1.08, 0.74);
   chest.position.set(0, 2.4, 0);
   body.add(chest);
+  const sternum = new THREE.Mesh(new THREE.BoxGeometry(0.34, 0.62, 0.12), metalDark);
+  sternum.position.set(0, 2.46, 0.4);
+  body.add(sternum);
   for (let i = 0; i < 3; i++) {
-    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.62 - i * 0.04, 0.17, 0.12), metal);
-    plate.position.set(0, 2.24 + i * 0.22, 0.38);
-    plate.rotation.x = -0.1;
+    const plate = new THREE.Mesh(new THREE.BoxGeometry(0.5 - i * 0.06, 0.13, 0.1), armor);
+    plate.position.set(0, 2.26 + i * 0.2, 0.42);
+    plate.rotation.x = -0.12;
     body.add(plate);
     for (const side of [-1, 1]) {
-      const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.025, 6, 6), rust);
-      rivet.position.set(side * (0.25 - i * 0.02), 2.24 + i * 0.22, 0.45);
+      const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), rust);
+      rivet.position.set(side * (0.19 - i * 0.015), 2.26 + i * 0.2, 0.475);
       body.add(rivet);
     }
   }
-  const chestPlate = new THREE.Mesh(new THREE.BoxGeometry(0.44, 0.42, 0.1), metalDark);
-  chestPlate.position.set(0, 2.48, 0.44);
-  body.add(chestPlate);
-  const emblem = new THREE.Mesh(new THREE.TorusGeometry(0.17, 0.04, 8, 20), rust);
-  emblem.position.set(0, 2.48, 0.51);
-  body.add(emblem);
-  const emblemCore = new THREE.Mesh(new THREE.SphereGeometry(0.07, 10, 8), metal);
-  emblemCore.position.set(0, 2.48, 0.5);
-  body.add(emblemCore);
+  const chestEmblem = new THREE.Mesh(new THREE.TorusGeometry(0.13, 0.03, 8, 18), ribMat);
+  chestEmblem.position.set(0, 2.5, 0.5);
+  body.add(chestEmblem);
+  const chestEmblemCore = new THREE.Mesh(new THREE.SphereGeometry(0.05, 10, 8), metal);
+  chestEmblemCore.position.set(0, 2.5, 0.495);
+  body.add(chestEmblemCore);
 
-  // 肋骨
-  for (let i = 0; i < 5; i++) {
-    const rib = new THREE.Mesh(new THREE.TorusGeometry(0.6 - i * 0.035, 0.04, 6, 18, Math.PI * 1.25), rust);
-    rib.rotation.x = Math.PI / 2;
-    rib.rotation.z = -Math.PI * 0.125;
-    rib.position.set(0, 2.7 - i * 0.18, 0);
+  // 肋骨：贴合胸廓弧面，前端下倾，深色铁骨质而非亮铜圈
+  const ribY = [2.7, 2.52, 2.34, 2.16];
+  const ribR = [0.59, 0.635, 0.64, 0.615];
+  for (let i = 0; i < ribY.length; i++) {
+    const arc = Math.PI * 1.4;
+    const ribGeo = new THREE.TorusGeometry(ribR[i], 0.03, 5, 20, arc);
+    ribGeo.rotateZ(Math.PI / 2 - arc / 2);
+    ribGeo.scale(1, 0.8, 1);
+    const rib = new THREE.Mesh(ribGeo, ribMat);
+    rib.rotation.x = Math.PI / 2 + 0.24;
+    rib.position.set(0, ribY[i], 0.02);
     body.add(rib);
   }
 
-  // 肩部：横梁 + 多层护肩 + 骨刺
-  const shoulder = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 1.2, 6, 12), metalDark);
+  // 肩部：毛皮肩峰打底 + 层叠锻铁护肩，去掉突兀的圆球铆钉
+  const shoulder = new THREE.Mesh(new THREE.CapsuleGeometry(0.17, 1.2, 6, 12), furDark);
   shoulder.rotation.z = Math.PI / 2;
-  shoulder.position.y = 2.98;
+  shoulder.position.y = 2.94;
   body.add(shoulder);
   for (const side of [-1, 1]) {
+    const shoulderFur = new THREE.Mesh(new THREE.SphereGeometry(0.34, 18, 12), fur);
+    shoulderFur.scale.set(1.08, 0.92, 1.02);
+    shoulderFur.position.set(side * 0.94, 2.96, -0.02);
+    body.add(shoulderFur);
     const pauldron = new THREE.Mesh(
-      new THREE.SphereGeometry(0.37, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.62),
-      metal
+      new THREE.SphereGeometry(0.37, 18, 12, 0, Math.PI * 2, 0, Math.PI * 0.55),
+      armor
     );
-    pauldron.position.set(side * 1.0, 3.02, 0.02);
-    pauldron.scale.set(1.05, 0.82, 1.08);
-    pauldron.rotation.z = side * -0.08;
+    pauldron.position.set(side * 1.0, 3.05, 0.03);
+    pauldron.scale.set(1.04, 0.78, 1.05);
+    pauldron.rotation.z = side * -0.12;
     body.add(pauldron);
-    const pauldronRim = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.035, 6, 16), rust);
+    const pauldronRim = new THREE.Mesh(new THREE.TorusGeometry(0.335, 0.03, 6, 18), rust);
     pauldronRim.rotation.x = Math.PI / 2;
-    pauldronRim.position.set(side * 1.0, 2.88, 0.02);
+    pauldronRim.position.set(side * 1.0, 2.92, 0.03);
     body.add(pauldronRim);
-    const pauldronBolt = new THREE.Mesh(new THREE.SphereGeometry(0.035, 7, 6), rust);
-    pauldronBolt.position.set(side * 1.18, 3.08, 0.02);
-    body.add(pauldronBolt);
+    for (let r = 0; r < 3; r++) {
+      const a = -0.55 + r * 0.55;
+      const rivet = new THREE.Mesh(new THREE.SphereGeometry(0.024, 6, 6), metalDark);
+      rivet.position.set(side * (1.0 + Math.sin(a) * 0.3), 3.0, 0.03 + Math.cos(a) * 0.3);
+      body.add(rivet);
+    }
   }
 
-  // 颈部护环与鬃毛
-  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.3, 0.32, 14), metalDark);
-  neck.position.set(0, 3.02, 0.12);
+  // 颈部与鬃毛：毛发包覆，不再使用金属颈环
+  const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.34, 0.36, 14), furDark);
+  neck.position.set(0, 3.02, 0.1);
   body.add(neck);
-  const mane = new THREE.Mesh(new THREE.TorusGeometry(0.34, 0.13, 8, 20), fur);
+  const mane = new THREE.Mesh(new THREE.TorusGeometry(0.33, 0.12, 8, 20), fur);
   mane.rotation.x = Math.PI / 2;
-  mane.position.set(0, 3.04, 0.16);
-  mane.scale.set(1, 1, 0.72);
+  mane.position.set(0, 3.06, 0.14);
+  mane.scale.set(1, 1, 0.68);
   body.add(mane);
+  // 颈肩毛簇：打散金属与毛发的硬边
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + 0.2;
+    const tuft = new THREE.Mesh(new THREE.ConeGeometry(0.085, 0.32, 6), i % 2 === 0 ? fur : furMid);
+    tuft.position.set(Math.cos(a) * 0.44, 2.9 - Math.sin(a) * 0.05, Math.sin(a) * 0.34 + 0.08);
+    tuft.rotation.z = -Math.cos(a) * 1.05;
+    tuft.rotation.x = Math.sin(a) * 0.9 + 0.15;
+    body.add(tuft);
+  }
 
   // 背部与肩部的厚重毛皮，让金属骨架更像活物
   const backFur = new THREE.Mesh(
@@ -690,202 +754,201 @@ export function createBossModel(): BossModel {
   // 略微低头前探，形成掠食性姿态
   head.position.set(0, 3.12, 0.27);
 
+  head.rotation.x = 0.04;
+
   const skull = new THREE.Mesh(new THREE.SphereGeometry(0.45, 32, 24), bone);
-  skull.scale.set(0.88, 0.8, 1.1);
-  skull.position.set(0, -0.02, 0.33);
+  skull.scale.set(0.86, 0.8, 1.04);
+  skull.position.set(0, -0.02, 0.28);
   head.add(skull);
 
   // 后脑与颈后鬃毛过渡
-  const skullBack = new THREE.Mesh(new THREE.SphereGeometry(0.38, 24, 18), fur);
-  skullBack.scale.set(0.96, 0.82, 0.78);
-  skullBack.position.set(0, 0.0, 0.0);
+  const skullBack = new THREE.Mesh(new THREE.SphereGeometry(0.39, 24, 18), fur);
+  skullBack.scale.set(0.98, 0.86, 0.82);
+  skullBack.position.set(0, 0.0, -0.02);
   head.add(skullBack);
 
   // 颅顶与颞部毛发，压住生硬的球形轮廓
   const crownFur = new THREE.Mesh(
-    new THREE.SphereGeometry(0.42, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.48),
+    new THREE.SphereGeometry(0.43, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.5),
     furDark
   );
-  crownFur.scale.set(0.96, 0.5, 1.08);
-  crownFur.position.set(0, 0.18, 0.25);
+  crownFur.scale.set(0.94, 0.55, 1.06);
+  crownFur.position.set(0, 0.14, 0.24);
   head.add(crownFur);
   for (const side of [-1, 1]) {
     const templeFur = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10), fur);
-    templeFur.scale.set(0.66, 1.0, 1.0);
-    templeFur.position.set(side * 0.32, 0.06, 0.38);
+    templeFur.scale.set(0.62, 1.02, 1.1);
+    templeFur.position.set(side * 0.29, 0.02, 0.32);
     head.add(templeFur);
-    const cheekTuft = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.28, 5), fur);
-    cheekTuft.position.set(side * 0.36, -0.2, 0.64);
-    cheekTuft.rotation.z = -side * 2.0;
-    cheekTuft.rotation.x = 0.3;
+    const cheekRuff = new THREE.Mesh(new THREE.SphereGeometry(0.17, 14, 10), fur);
+    cheekRuff.scale.set(0.58, 0.82, 1.08);
+    cheekRuff.position.set(side * 0.28, -0.12, 0.52);
+    head.add(cheekRuff);
+    const cheekTuft = new THREE.Mesh(new THREE.ConeGeometry(0.046, 0.22, 5), furMid);
+    cheekTuft.position.set(side * 0.33, -0.21, 0.58);
+    cheekTuft.rotation.z = -side * 1.95;
+    cheekTuft.rotation.x = 0.35;
     head.add(cheekTuft);
-    const jawTuft = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.18, 5), furDark);
-    jawTuft.position.set(side * 0.23, -0.36, 0.68);
-    jawTuft.rotation.z = -side * 2.2;
-    jawTuft.rotation.x = -0.2;
-    head.add(jawTuft);
   }
 
-  // 前额铆钉，去掉整块金属护板，保留骨质与毛发的头部轮廓
-  for (const side of [-1, 1]) {
-    const browRivet = new THREE.Mesh(new THREE.SphereGeometry(0.023, 6, 6), rust);
-    browRivet.position.set(side * 0.2, 0.31, 0.58);
-    head.add(browRivet);
-  }
-
-  // 面颊与眼窝
-  for (const side of [-1, 1]) {
-    const cheek = new THREE.Mesh(new THREE.SphereGeometry(0.19, 18, 14), fur);
-    cheek.scale.set(1, 0.9, 1.25);
-    cheek.position.set(side * 0.24, -0.12, 0.73);
-    head.add(cheek);
-  }
-
-  // 吻部：根部与颅骨融合，前端下弯收窄
-  const muzzleRoot = new THREE.Mesh(new THREE.SphereGeometry(0.29, 20, 14), bone);
-  muzzleRoot.scale.set(1.0, 0.78, 0.98);
-  muzzleRoot.position.set(0, -0.07, 0.72);
+  // 吻部：缩短并微微下勾，根部与颅骨融合
+  const muzzleRoot = new THREE.Mesh(new THREE.SphereGeometry(0.28, 22, 16), bone);
+  muzzleRoot.scale.set(0.98, 0.8, 0.98);
+  muzzleRoot.position.set(0, -0.07, 0.64);
   head.add(muzzleRoot);
-  const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.068, 0.215, 0.92, 22), bone);
-  snout.rotation.x = Math.PI / 2;
-  snout.position.set(0, -0.13, 1.08);
+  const snout = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.2, 0.62, 24, 4), bone);
+  snout.rotation.x = Math.PI / 2 + 0.1;
+  snout.position.set(0, -0.12, 1.0);
   head.add(snout);
-  const snoutBridge = new THREE.Mesh(new THREE.SphereGeometry(0.125, 16, 12), bone);
-  snoutBridge.scale.set(1.02, 0.42, 2.5);
-  snoutBridge.position.set(0, 0.005, 1.08);
+  const snoutTip = new THREE.Mesh(new THREE.SphereGeometry(0.075, 16, 12), bone);
+  snoutTip.scale.set(1.02, 0.82, 0.85);
+  snoutTip.position.set(0, -0.15, 1.295);
+  head.add(snoutTip);
+  const snoutBridge = new THREE.Mesh(new THREE.SphereGeometry(0.115, 16, 12), bone);
+  snoutBridge.scale.set(1.0, 0.4, 2.1);
+  snoutBridge.position.set(0, 0.005, 0.9);
   head.add(snoutBridge);
   for (const side of [-1, 1]) {
-    const muzzleLip = new THREE.Mesh(new THREE.SphereGeometry(0.11, 14, 10), fur);
-    muzzleLip.scale.set(0.7, 0.52, 2.0);
-    muzzleLip.position.set(side * 0.125, -0.25, 1.1);
+    const muzzleLip = new THREE.Mesh(new THREE.SphereGeometry(0.105, 14, 10), fur);
+    muzzleLip.scale.set(0.64, 0.5, 1.9);
+    muzzleLip.position.set(side * 0.1, -0.21, 1.02);
     head.add(muzzleLip);
+    const whiskerPad = new THREE.Mesh(new THREE.SphereGeometry(0.085, 14, 10), furMid);
+    whiskerPad.scale.set(0.88, 0.78, 1.25);
+    whiskerPad.position.set(side * 0.138, -0.19, 1.16);
+    head.add(whiskerPad);
   }
 
   // 鼻头、鼻孔与鼻侧皱褶
-  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.064, 14, 12), flesh);
-  nose.scale.set(1.2, 0.8, 0.95);
-  nose.position.set(0, -0.115, 1.535);
+  const nose = new THREE.Mesh(new THREE.SphereGeometry(0.062, 16, 12), flesh);
+  nose.scale.set(1.18, 0.82, 0.9);
+  nose.position.set(0, -0.132, 1.352);
   head.add(nose);
   for (const side of [-1, 1]) {
-    const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.012, 8, 6), socketMat);
-    nostril.position.set(side * 0.026, -0.13, 1.585);
+    const nostril = new THREE.Mesh(new THREE.SphereGeometry(0.011, 8, 6), socketMat);
+    nostril.position.set(side * 0.024, -0.145, 1.398);
     head.add(nostril);
-    const noseWrinkle = new THREE.Mesh(new THREE.TorusGeometry(0.046, 0.007, 4, 10, Math.PI), fur);
+    const noseWrinkle = new THREE.Mesh(new THREE.TorusGeometry(0.044, 0.006, 4, 10, Math.PI), fur);
     noseWrinkle.rotation.set(0, side * 0.5, Math.PI * 0.5);
-    noseWrinkle.position.set(side * 0.05, -0.03, 1.49);
+    noseWrinkle.position.set(side * 0.05, -0.045, 1.31);
     head.add(noseWrinkle);
   }
 
-  // 鼠须：从面颊向外侧伸展，不横穿面部
-  const whiskerMat = new THREE.MeshBasicMaterial({ color: 0xc4cbc7 });
+  // 鼠须：从须垫向外侧扇形伸展，长度收敛更自然
+  const whiskerMat = new THREE.MeshBasicMaterial({ color: 0xc8c4b8 });
   for (const side of [-1, 1]) {
-    for (let w = 0; w < 4; w++) {
+    for (let w = 0; w < 5; w++) {
       const pivot = new THREE.Group();
-      pivot.position.set(side * 0.235, -0.17 + w * 0.07, 1.19);
-      pivot.rotation.z = -side * (Math.PI / 2 - 0.14 - w * 0.06);
-      pivot.rotation.y = side * (0.32 - w * 0.1);
-      pivot.rotation.x = 0.04 + w * 0.035;
-      const whisker = new THREE.Mesh(new THREE.CylinderGeometry(0.0036, 0.0012, 0.8, 4), whiskerMat);
-      whisker.position.y = 0.4;
+      pivot.position.set(side * 0.185, -0.215 + w * 0.022, 1.15 - Math.abs(w - 2) * 0.015);
+      pivot.rotation.z = -side * (Math.PI / 2 - 0.08 - w * 0.08);
+      pivot.rotation.y = side * (0.42 - w * 0.15);
+      pivot.rotation.x = 0.02 + w * 0.05;
+      const len = 0.5 + (w === 1 || w === 3 ? 0.08 : 0);
+      const whisker = new THREE.Mesh(new THREE.CylinderGeometry(0.004, 0.0012, len, 4), whiskerMat);
+      whisker.position.y = len / 2;
       pivot.add(whisker);
-      const root = new THREE.Mesh(new THREE.SphereGeometry(0.012, 6, 5), socketMat);
-      root.position.set(0, 0.01, 0);
-      pivot.add(root);
       head.add(pivot);
     }
   }
 
-  // 眼窝、眼球与眉灯
+  // 眼窝、眼球与眉灯：竖瞳 + 下压眉弓
   for (const side of [-1, 1]) {
-    const socket = new THREE.Mesh(new THREE.SphereGeometry(0.092, 16, 14), socketMat);
-    socket.scale.set(1, 0.9, 0.72);
-    socket.position.set(side * 0.218, 0.015, 0.84);
+    const socket = new THREE.Mesh(new THREE.SphereGeometry(0.095, 16, 12), socketMat);
+    socket.scale.set(1, 0.88, 0.62);
+    socket.position.set(side * 0.215, 0.02, 0.79);
     head.add(socket);
-    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.046, 18, 14), eyeMat);
-    eye.position.set(side * 0.216, 0.015, 0.89);
+    const eye = new THREE.Mesh(new THREE.SphereGeometry(0.043, 18, 14), eyeMat);
+    eye.scale.set(1, 0.92, 0.95);
+    eye.position.set(side * 0.215, 0.02, 0.835);
     head.add(eye);
-    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.032, 12, 10), socketMat);
-    pupil.scale.set(1, 1, 0.62);
-    pupil.position.set(side * 0.216, 0.015, 0.927);
+    const pupil = new THREE.Mesh(new THREE.SphereGeometry(0.03, 12, 10), socketMat);
+    pupil.scale.set(0.38, 1.05, 0.55);
+    pupil.position.set(side * 0.215, 0.02, 0.866);
     head.add(pupil);
-    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.008, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffd8cf }));
-    glint.position.set(side * 0.203, 0.034, 0.948);
+    const glint = new THREE.Mesh(new THREE.SphereGeometry(0.007, 6, 6), new THREE.MeshBasicMaterial({ color: 0xffd8cf }));
+    glint.position.set(side * 0.206, 0.035, 0.882);
     head.add(glint);
-    const eyeGlow = new THREE.PointLight(0xff2a1a, 0.8, 2.8, 2);
+    const eyeGlow = new THREE.PointLight(0xff2a1a, 0.35, 2.0, 2);
     eyeGlow.position.set(side * 0.215, 0.04, 0.94);
     head.add(eyeGlow);
-    const eyeRim = new THREE.Mesh(new THREE.TorusGeometry(0.066, 0.01, 5, 16), metalDark);
-    eyeRim.position.set(side * 0.216, 0.015, 0.908);
-    head.add(eyeRim);
   }
 
-  // 耳朵：外耳 + 内耳腔（同组旋转，避免穿插）
+  // 耳朵：薄外耳 + 内耳腔 + 后侧绒毛，去掉机械铆钉
   for (const side of [-1, 1]) {
     const earGroup = new THREE.Group();
-    earGroup.position.set(side * 0.36, 0.33, 0.11);
-    earGroup.rotation.y = side * 0.38;
+    earGroup.position.set(side * 0.35, 0.31, 0.1);
+    earGroup.rotation.y = side * 0.42;
     earGroup.rotation.z = side * -0.1;
-    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.2, 22, 16), flesh);
-    ear.scale.set(0.9, 1.18, 0.24);
+    earGroup.rotation.x = -0.06;
+    const ear = new THREE.Mesh(new THREE.SphereGeometry(0.2, 22, 16), furMid);
+    ear.scale.set(0.9, 1.18, 0.18);
     earGroup.add(ear);
-    const earInnerMesh = new THREE.Mesh(new THREE.SphereGeometry(0.125, 16, 12), earInner);
-    earInnerMesh.scale.set(0.92, 1.1, 0.03);
-    earInnerMesh.position.set(0, 0, 0.056);
+    const earInnerMesh = new THREE.Mesh(new THREE.SphereGeometry(0.13, 16, 12), earInner);
+    earInnerMesh.scale.set(0.86, 1.1, 0.04);
+    earInnerMesh.position.set(0, -0.005, 0.027);
     earGroup.add(earInnerMesh);
     const earBackFur = new THREE.Mesh(new THREE.SphereGeometry(0.19, 16, 12), furDark);
-    earBackFur.scale.set(0.88, 1.14, 0.14);
-    earBackFur.position.set(0, 0, -0.045);
+    earBackFur.scale.set(0.88, 1.14, 0.13);
+    earBackFur.position.set(0, 0, -0.04);
     earGroup.add(earBackFur);
-    const earRim = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.019, 5, 18), fur);
-    earRim.scale.set(0.95, 1.16, 0.6);
-    earRim.position.set(0, 0, 0.025);
+    const earRim = new THREE.Mesh(new THREE.TorusGeometry(0.155, 0.016, 5, 18), flesh);
+    earRim.scale.set(0.95, 1.16, 0.5);
+    earRim.position.set(0, 0, 0.03);
     earGroup.add(earRim);
-    const earBolt = new THREE.Mesh(new THREE.SphereGeometry(0.022, 6, 6), rust);
-    earBolt.position.set(side * 0.12, 0.0, 0.02);
-    earGroup.add(earBolt);
+    const earBaseTuft = new THREE.Mesh(new THREE.ConeGeometry(0.05, 0.16, 5), fur);
+    earBaseTuft.position.set(side * -0.05, -0.17, 0.01);
+    earBaseTuft.rotation.z = side * 0.45;
+    earGroup.add(earBaseTuft);
     head.add(earGroup);
   }
 
-  // 下颌、口腔、獠牙与臼齿
-  const mouthCavity = new THREE.Mesh(new THREE.SphereGeometry(0.17, 16, 12), socketMat);
-  mouthCavity.scale.set(1.2, 0.4, 1.25);
-  mouthCavity.position.set(0, -0.28, 1.19);
+  // 口腔、下颌、上下门牙
+  const mouthCavity = new THREE.Mesh(new THREE.SphereGeometry(0.155, 16, 12), socketMat);
+  mouthCavity.scale.set(1.25, 0.42, 1.15);
+  mouthCavity.position.set(0, -0.265, 1.03);
   head.add(mouthCavity);
-  const mouthLine = new THREE.Mesh(new THREE.BoxGeometry(0.2, 0.02, 0.03), gum);
-  mouthLine.position.set(0, -0.255, 1.38);
+  const mouthLine = new THREE.Mesh(new THREE.BoxGeometry(0.19, 0.018, 0.03), gum);
+  mouthLine.position.set(0, -0.238, 1.185);
   head.add(mouthLine);
   const jaw = new THREE.Mesh(new THREE.SphereGeometry(0.13, 20, 16), fur);
-  jaw.scale.set(1.5, 0.9, 2.0);
-  jaw.position.set(0, -0.34, 1.0);
+  jaw.scale.set(1.45, 0.78, 1.85);
+  jaw.position.set(0, -0.34, 0.95);
   head.add(jaw);
-  const lowerLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.2, 4, 8), gum);
+  const lowerLip = new THREE.Mesh(new THREE.CapsuleGeometry(0.026, 0.18, 4, 8), gum);
   lowerLip.rotation.z = Math.PI / 2;
-  lowerLip.position.set(0, -0.022, 0.13);
+  lowerLip.position.set(0, 0.0, 0.2);
   jaw.add(lowerLip);
-  const chinFur = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.2, 6), fur);
-  chinFur.position.set(0, -0.085, 0.12);
+  const chinFur = new THREE.Mesh(new THREE.ConeGeometry(0.06, 0.17, 6), furMid);
+  chinFur.position.set(0, -0.075, 0.1);
   chinFur.rotation.x = Math.PI;
   jaw.add(chinFur);
   for (const side of [-1, 1]) {
-    const lowerIncisor = new THREE.Mesh(new THREE.ConeGeometry(0.055, 0.22, 10), toothMat);
-    lowerIncisor.position.set(side * 0.07, 0.095, 0.14);
-    lowerIncisor.rotation.x = 0.16;
-    lowerIncisor.rotation.z = side * -0.03;
+    const jawTuft = new THREE.Mesh(new THREE.ConeGeometry(0.035, 0.16, 5), furDark);
+    jawTuft.position.set(side * 0.15, -0.01, 0.11);
+    jawTuft.rotation.z = -side * 2.1;
+    jawTuft.rotation.x = -0.15;
+    jaw.add(jawTuft);
+    const lowerIncisor = new THREE.Mesh(new THREE.ConeGeometry(0.038, 0.12, 10), toothMat);
+    lowerIncisor.position.set(side * 0.042, 0.055, 0.21);
+    lowerIncisor.rotation.x = 0.08;
     jaw.add(lowerIncisor);
+    // 上门牙：从短吻前端下方露出，向下略前倾
+    const upperIncisor = new THREE.Mesh(new THREE.ConeGeometry(0.042, 0.22, 10), toothMat);
+    upperIncisor.position.set(side * 0.036, -0.22, 1.27);
+    upperIncisor.rotation.x = Math.PI - 0.1;
+    upperIncisor.rotation.z = side * 0.03;
+    head.add(upperIncisor);
   }
 
-  // 鼻梁旧伤与头部铆钉
-  const scar = new THREE.Mesh(new THREE.BoxGeometry(0.022, 0.015, 0.22), leather);
-  scar.position.set(-0.1, -0.02, 1.23);
-  scar.rotation.y = 0.3;
-  scar.rotation.z = -0.1;
+  // 鼻梁旧伤与额顶短毛
+  const scar = new THREE.Mesh(new THREE.BoxGeometry(0.02, 0.014, 0.18), leather);
+  scar.position.set(-0.075, -0.055, 1.08);
+  scar.rotation.y = 0.28;
+  scar.rotation.x = -0.08;
   head.add(scar);
-  const headBolt = new THREE.Mesh(new THREE.SphereGeometry(0.04, 8, 6), rust);
-  headBolt.position.set(0.3, 0.18, 0.56);
-  head.add(headBolt);
   const foreheadFur = new THREE.Mesh(new THREE.SphereGeometry(0.22, 16, 10), furDark);
-  foreheadFur.scale.set(1.05, 0.3, 0.7);
-  foreheadFur.position.set(0, 0.26, 0.54);
+  foreheadFur.scale.set(1.0, 0.3, 0.8);
+  foreheadFur.position.set(0, 0.25, 0.4);
   head.add(foreheadFur);
 
   body.add(head);
@@ -894,34 +957,51 @@ export function createBossModel(): BossModel {
   function makeArm(side: number): { arm: THREE.Group; hammer: THREE.Group } {
     const arm = new THREE.Group();
     arm.position.set(side * 1.0, 2.94, 0.05);
-    const shoulderJoint = new THREE.Mesh(new THREE.SphereGeometry(0.23, 16, 12), metalDark);
-    shoulderJoint.position.y = -0.06;
+    const shoulderJoint = new THREE.Mesh(new THREE.SphereGeometry(0.25, 16, 12), fur);
+    shoulderJoint.scale.set(1.05, 1.0, 1.05);
+    shoulderJoint.position.y = -0.05;
     arm.add(shoulderJoint);
-    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.2, 0.54, 8, 12), metal);
+    const shoulderTuft = new THREE.Mesh(new THREE.ConeGeometry(0.09, 0.26, 6), furMid);
+    shoulderTuft.position.set(side * 0.1, 0.02, -0.04);
+    shoulderTuft.rotation.z = -side * 0.95;
+    arm.add(shoulderTuft);
+    const upper = new THREE.Mesh(new THREE.CapsuleGeometry(0.19, 0.52, 8, 12), metal);
     upper.position.y = -0.36;
     arm.add(upper);
     const bicep = new THREE.Mesh(new THREE.SphereGeometry(0.21, 14, 10), metalDark);
     bicep.scale.set(0.95, 1.15, 0.95);
     bicep.position.set(0, -0.3, -0.01);
     arm.add(bicep);
-    const upperBand = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.028, 6, 12), rust);
+    const armFur = new THREE.Mesh(new THREE.SphereGeometry(0.215, 14, 10), furDark);
+    armFur.scale.set(0.92, 0.75, 0.92);
+    armFur.position.set(0, -0.17, -0.02);
+    arm.add(armFur);
+    const upperBand = new THREE.Mesh(new THREE.TorusGeometry(0.18, 0.026, 6, 14), rust);
     upperBand.rotation.x = Math.PI / 2;
-    upperBand.position.y = -0.5;
+    upperBand.position.y = -0.52;
     arm.add(upperBand);
-    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10), metalDark);
+    const elbow = new THREE.Mesh(new THREE.SphereGeometry(0.195, 14, 10), metalDark);
     elbow.position.y = -0.72;
     arm.add(elbow);
-    const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.16, 0.5, 8, 12), metal);
+    const elbowFur = new THREE.Mesh(new THREE.ConeGeometry(0.075, 0.22, 6), fur);
+    elbowFur.position.set(side * 0.02, -0.76, -0.14);
+    elbowFur.rotation.x = 2.65;
+    arm.add(elbowFur);
+    const fore = new THREE.Mesh(new THREE.CapsuleGeometry(0.155, 0.5, 8, 12), metal);
     fore.position.set(0, -1.02, 0.16);
     fore.rotation.x = -0.4;
     arm.add(fore);
-    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.17, 0.19, 0.16, 12), leather);
+    const foreRidge = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.42, 0.07), metalDark);
+    foreRidge.position.set(0, -1.0, 0.3);
+    foreRidge.rotation.x = -0.4;
+    arm.add(foreRidge);
+    const wrist = new THREE.Mesh(new THREE.CylinderGeometry(0.165, 0.185, 0.16, 12), leather);
     wrist.position.set(0, -1.24, 0.32);
     wrist.rotation.x = -0.4;
     arm.add(wrist);
-    const wristFur = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.035, 6, 14), fur);
+    const wristFur = new THREE.Mesh(new THREE.TorusGeometry(0.148, 0.034, 6, 14), fur);
     wristFur.rotation.x = Math.PI / 2 - 0.4;
-    wristFur.position.set(0, -1.25, 0.32);
+    wristFur.position.set(0, -1.22, 0.27);
     arm.add(wristFur);
     const palm = new THREE.Mesh(new THREE.SphereGeometry(0.14, 16, 12), flesh);
     palm.scale.set(1.05, 0.85, 0.95);
@@ -953,35 +1033,75 @@ export function createBossModel(): BossModel {
 
     const hammer = new THREE.Group();
     hammer.position.set(0, -1.32, 0.42);
-    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 1.75, 12), rust);
-    handle.position.set(0, 0.5, 0.15);
+    // 锤柄轴向与长度保持原有握持/下砸位置，只替换外观细节
+    const shaftDir = new THREE.Vector3(0, Math.cos(0.26), Math.sin(0.26));
+    const handle = new THREE.Mesh(new THREE.CylinderGeometry(0.062, 0.085, 1.8, 12), wood);
+    handle.position.copy(shaftDir).multiplyScalar(0.55);
     handle.rotation.x = 0.26;
     hammer.add(handle);
-    for (let g = 0; g < 3; g++) {
-      const grip = new THREE.Mesh(new THREE.TorusGeometry(0.082, 0.022, 5, 10), leather);
-      grip.rotation.x = Math.PI / 2;
-      grip.position.set(0, 0.22 + g * 0.26, 0.15 + (0.22 + g * 0.26) * 0.27);
-      hammer.add(grip);
+    const gripWrap = new THREE.Mesh(new THREE.CylinderGeometry(0.098, 0.106, 0.52, 12), leather);
+    gripWrap.position.copy(shaftDir).multiplyScalar(0.36);
+    gripWrap.rotation.x = 0.26;
+    hammer.add(gripWrap);
+    for (let g = 0; g < 5; g++) {
+      const cord = new THREE.Mesh(new THREE.TorusGeometry(0.1 + g * 0.003, 0.013, 5, 14), rust);
+      cord.rotation.x = -(Math.PI / 2 - 0.26);
+      cord.position.copy(shaftDir).multiplyScalar(0.15 + g * 0.105);
+      hammer.add(cord);
     }
-    const headBox = new THREE.Mesh(new THREE.CylinderGeometry(0.255, 0.255, 0.68, 10), metal);
-    headBox.rotation.z = Math.PI / 2;
-    headBox.scale.set(1, 1, 0.92);
-    headBox.position.set(0, 1.35, 0.37);
-    hammer.add(headBox);
+    const pommel = new THREE.Mesh(new THREE.SphereGeometry(0.088, 10, 8), metalDark);
+    pommel.scale.set(1, 0.75, 1);
+    pommel.position.copy(shaftDir).multiplyScalar(-0.36);
+    pommel.rotation.x = 0.26;
+    hammer.add(pommel);
+
+    const headPos = new THREE.Vector3(0, 1.35, 0.37);
+    // 锤头：八角锻铁主体 + 中央加厚箍 + 两端外扩的抛光锤面
+    const headBlockGeo = new THREE.CylinderGeometry(0.235, 0.235, 0.6, 8, 1);
+    headBlockGeo.rotateZ(Math.PI / 2);
+    headBlockGeo.rotateX(Math.PI / 8);
+    const headBlock = new THREE.Mesh(headBlockGeo, metal);
+    headBlock.position.copy(headPos);
+    hammer.add(headBlock);
+    const collarGeo = new THREE.CylinderGeometry(0.265, 0.265, 0.15, 8, 1);
+    collarGeo.rotateZ(Math.PI / 2);
+    collarGeo.rotateX(Math.PI / 8);
+    const collar = new THREE.Mesh(collarGeo, metalDark);
+    collar.position.copy(headPos);
+    hammer.add(collar);
     for (const s of [-1, 1]) {
-      const facePlate = new THREE.Mesh(new THREE.CylinderGeometry(0.265, 0.265, 0.055, 10), metalDark);
-      facePlate.rotation.z = Math.PI / 2;
-      facePlate.scale.set(1, 1, 0.92);
-      facePlate.position.set(s * 0.36, 1.35, 0.37);
-      hammer.add(facePlate);
-      const faceRivet = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 6), rust);
-      faceRivet.position.set(s * 0.395, 1.35, 0.37);
-      hammer.add(faceRivet);
+      const faceGeo = new THREE.CylinderGeometry(0.285, 0.235, 0.13, 8, 1);
+      faceGeo.rotateZ(-s * Math.PI * 0.5);
+      faceGeo.rotateX(Math.PI / 8);
+      const face = new THREE.Mesh(faceGeo, faceSteel);
+      face.position.set(headPos.x + s * 0.34, headPos.y, headPos.z);
+      hammer.add(face);
+      const rimGeo = new THREE.TorusGeometry(0.272, 0.02, 5, 8);
+      rimGeo.rotateY(Math.PI / 2);
+      rimGeo.rotateX(Math.PI / 8);
+      const rim = new THREE.Mesh(rimGeo, metalDark);
+      rim.position.set(headPos.x + s * 0.405, headPos.y, headPos.z);
+      hammer.add(rim);
+      // 锤面锻打凹痕与缺口
+      for (let d = 0; d < 2; d++) {
+        const notch = new THREE.Mesh(new THREE.BoxGeometry(0.008, 0.035 + d * 0.02, 0.11), metalDark);
+        notch.position.set(headPos.x + s * 0.404, headPos.y + (d === 0 ? 0.07 : -0.09), headPos.z + (d === 0 ? -0.04 : 0.06));
+        notch.rotation.x = s * (0.5 + d * 0.4);
+        hammer.add(notch);
+      }
     }
-    const band = new THREE.Mesh(new THREE.TorusGeometry(0.258, 0.035, 6, 14), metalDark);
-    band.rotation.y = Math.PI / 2;
-    band.position.set(0, 1.35, 0.37);
-    hammer.add(band);
+    // 锤眼套筒与柄身加固铁条
+    const socket = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.085, 0.24, 10), metalDark);
+    socket.position.copy(shaftDir).multiplyScalar(1.28);
+    socket.rotation.x = 0.26;
+    hammer.add(socket);
+    for (const s of [-1, 1]) {
+      const langet = new THREE.Mesh(new THREE.BoxGeometry(0.024, 0.42, 0.032), metalDark);
+      langet.position.copy(shaftDir).multiplyScalar(1.0);
+      langet.position.x = s * 0.078;
+      langet.rotation.x = 0.26;
+      hammer.add(langet);
+    }
     arm.add(hammer);
     body.add(arm);
     return { arm, hammer };
@@ -1008,13 +1128,28 @@ export function createBossModel(): BossModel {
     thighBand.rotation.x = Math.PI / 2;
     thighBand.position.set(0, -0.2, 0.02);
     leg.add(thighBand);
+    const thighFur = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 10), furDark);
+    thighFur.scale.set(0.98, 0.86, 0.98);
+    thighFur.position.set(0, -0.13, -0.03);
+    leg.add(thighFur);
+    const thighTuft = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.2, 6), fur);
+    thighTuft.position.set(side * 0.03, -0.42, -0.16);
+    thighTuft.rotation.x = 2.7;
+    leg.add(thighTuft);
 
     const knee = new THREE.Mesh(new THREE.SphereGeometry(0.2, 14, 10), metalDark);
     knee.position.y = -0.63;
     leg.add(knee);
+    const kneeFur = new THREE.Mesh(new THREE.ConeGeometry(0.065, 0.19, 6), fur);
+    kneeFur.position.set(side * 0.02, -0.64, -0.14);
+    kneeFur.rotation.x = 2.5;
+    leg.add(kneeFur);
     const shin = new THREE.Mesh(new THREE.CapsuleGeometry(0.155, 0.42, 8, 12), metal);
     shin.position.set(0, -0.9, 0.06);
     leg.add(shin);
+    const shinGuard = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.3, 0.07), armor);
+    shinGuard.position.set(0, -0.9, 0.19);
+    leg.add(shinGuard);
     const ankle = new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.17, 0.14, 12), leather);
     ankle.position.set(0, -1.1, 0.12);
     leg.add(ankle);
@@ -1026,6 +1161,10 @@ export function createBossModel(): BossModel {
     foot.scale.set(1.0, 0.5, 1.95);
     foot.position.set(0, -1.2, 0.22);
     leg.add(foot);
+    const footFur = new THREE.Mesh(new THREE.SphereGeometry(0.16, 14, 10), furDark);
+    footFur.scale.set(1.0, 0.4, 1.1);
+    footFur.position.set(0, -1.15, 0.1);
+    leg.add(footFur);
     const heel = new THREE.Mesh(new THREE.SphereGeometry(0.11, 12, 8), flesh);
     heel.scale.set(1, 0.75, 1);
     heel.position.set(0, -1.17, -0.02);
