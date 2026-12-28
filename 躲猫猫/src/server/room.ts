@@ -16,7 +16,9 @@ import type {
 import { BallPhysics, type PlayerInput, type Vector3 } from '../shared/ballPhysics';
 import { RoomPhysics } from '../shared/roomPhysics';
 import { CONFIG, clamp, maxSpeedOf, randInt } from '../config';
-import { ServerCat, type CatTarget } from './cat';
+import { SOLO } from '../config.solo';
+import { ServerCat, type CatNoise, type CatTarget } from './cat';
+import { ServerPushItems } from './pushItems';
 import { ServerYarns, type ServerYarn } from './yarns';
 import { deeplyWedged, rescueToFreeSpot } from '../shared/stuck';
 import { ANCHORS, getAnchor, type AnchorDef } from '../shared/anchors';
@@ -65,6 +67,13 @@ export interface ClientConnection extends CatTarget {
   windLock: { target: ClientConnection | null; yarn: ServerYarn | null; anchor: AnchorDef | null } | null;
   stuckT: number;
   lastPosition: Vector3;
+  /** 滚动撞晕猫的冷却 */
+  stunHitCd: number;
+  /** 本帧滚动噪音（用于 HUD 与猫 AI） */
+  noiseX: number;
+  noiseZ: number;
+  noiseRadius: number;
+  noiseRatio: number;
 }
 
 export class GameRoom {
@@ -73,7 +82,12 @@ export class GameRoom {
   readonly physics: RAPIER.World;
   readonly room: RoomPhysics;
   readonly yarns: ServerYarns;
-  readonly cat: ServerCat;
+  readonly cats: ServerCat[];
+  readonly pushItems: ServerPushItems;
+
+  get cat(): ServerCat {
+    return this.cats[0];
+  }
 
   phase: MatchPhase = 'lobby';
   hostId = 0;
@@ -89,9 +103,46 @@ export class GameRoom {
     this.physics.timestep = DT;
     this.room = new RoomPhysics(this.physics);
     this.yarns = new ServerYarns(this.room);
-    this.cat = new ServerCat(this.physics, this.room);
 
-    this.cat.onCatch = (p) => {
+    // 房间内随机 2~3 只猫；休息点自动避开所有玩家出生点，防止开局与玩家重叠卡住
+    const catCount = Math.random() < 0.5 ? 2 : 3;
+    const restSpots = this.pickCatRestSpots(catCount);
+    this.cats = [];
+    for (let i = 0; i < restSpots.length; i++) {
+      const spot = restSpots[i];
+      const cat = new ServerCat(this.physics, this.room, i, { x: spot.x, z: spot.z });
+      this.setupCat(cat);
+      this.cats.push(cat);
+    }
+    this.pushItems = new ServerPushItems(this.physics, this.room);
+  }
+
+  /** 为猫挑选空地休息点：远离全部玩家出生点与彼此，避免开局与玩家胶囊重叠 */
+  private pickCatRestSpots(count: number): { x: number; z: number }[] {
+    const W = CONFIG.world.width;
+    const D = CONFIG.world.depth;
+    const radius = SOLO.cat.agentRadius + 0.15;
+    const picked: { x: number; z: number }[] = [];
+    const maxCount = Math.max(1, Math.min(count, 3));
+
+    for (let ring = 0; ring < 2 && picked.length < maxCount; ring++) {
+      const minSpawnGap = ring === 0 ? 2.0 : 1.4;
+      const minSelfGap = ring === 0 ? 2.6 : 1.6;
+      for (let x = 1.4; x <= W - 1.4 && picked.length < maxCount; x += 0.8) {
+        for (let z = 1.4; z <= D - 1.4 && picked.length < maxCount; z += 0.8) {
+          if (!this.room.isFreeForCat(x, z, radius)) continue;
+          if (this.room.spawnPoints.some((s) => Math.hypot(s.x - x, s.z - z) < minSpawnGap)) continue;
+          if (picked.some((s) => Math.hypot(s.x - x, s.z - z) < minSelfGap)) continue;
+          picked.push({ x, z });
+        }
+      }
+    }
+    if (picked.length === 0) picked.push({ x: 2.4, z: 6.0 });
+    return picked;
+  }
+
+  private setupCat(cat: ServerCat) {
+    cat.onCatch = (p) => {
       const client = p as ClientConnection;
       client.held = true;
       client.casting = null;
@@ -101,7 +152,7 @@ export class GameRoom {
       this.cancelIncomingWind(client);
       this.toast(`${client.name} 被猫抓住了`, 'warning');
     };
-    this.cat.onPlayTick = (p, catPos, t, yaw) => {
+    cat.onPlayTick = (p, catPos, t, yaw) => {
       const cycle = t % 2.5;
       const fx = Math.sin(yaw);
       const fz = Math.cos(yaw);
@@ -132,7 +183,7 @@ export class GameRoom {
         Math.min(CONFIG.world.depth - m, Math.max(m, catPos.z + fz * forward + sz * side)),
       );
     };
-    this.cat.onPlayEnd = (p, catPos, wasExposed) =>
+    cat.onPlayEnd = (p, catPos, wasExposed) =>
       this.onCatPlayEnd(p as ClientConnection, catPos, wasExposed);
   }
 
@@ -176,6 +227,11 @@ export class GameRoom {
       windLock: null,
       stuckT: 0,
       lastPosition: { ...spawn },
+      stunHitCd: 0,
+      noiseX: spawn.x,
+      noiseZ: spawn.z,
+      noiseRadius: 0,
+      noiseRatio: 0,
     };
     this.clients.push(client);
     this.yarns.setPlayerCount(this.clients.length);
@@ -249,6 +305,9 @@ export class GameRoom {
     for (const c of this.clients) {
       c.input = { ...ZERO_INPUT };
       c.windLock = null;
+      c.stunHitCd = 0;
+      c.noiseRadius = 0;
+      c.noiseRatio = 0;
     }
     this.toast('游戏开始！', 'success');
     this.broadcastSnapshot();
@@ -271,8 +330,14 @@ export class GameRoom {
       players: this.getPlayerSnapshots(),
       yarns: this.yarns.snapshots(),
       cat: this.cat.snapshot(),
+      cats: this.getCatSnapshots(),
+      props: this.pushItems.snapshots(),
       mopDown: this.room.mopDown,
     };
+  }
+
+  private getCatSnapshots() {
+    return this.cats.map((c) => c.snapshot());
   }
 
   private step() {
@@ -284,6 +349,7 @@ export class GameRoom {
     }
 
     const before = this.clients.map((c) => (c.eliminated ? 0 : c.ball.speed));
+    const groundedBefore = this.clients.map((c) => !c.eliminated && c.ball.grounded);
     this.physics.step();
     for (let i = 0; i < this.clients.length; i++) {
       const client = this.clients[i];
@@ -293,11 +359,29 @@ export class GameRoom {
     this.applyLinkConstraints();
 
     this.fixStuck(DT);
-    this.cat.update(DT, this.clients);
+    const noises = this.updateNoise(before, groundedBefore);
+    for (const cat of this.cats) cat.update(DT, this.clients, noises);
+    for (const cat of this.cats) cat.separateFrom(this.cats);
+    this.checkCatContacts(before, groundedBefore);
+    this.pushItems.update(DT, this.cats, this.clients.filter((c) => !c.eliminated && !c.held), (_cat, wasSleeping) => {
+      const allDown = this.cats.every((c) => c.isStunned);
+      this.toast(
+        allDown
+          ? '小物件砸晕了最后一只猫！'
+          : wasSleeping
+            ? '睡梦中小物件砸晕了一只猫！'
+            : '高处掉下的小物件砸晕了一只猫！',
+        'warning',
+      );
+    });
     this.yarns.update(DT);
     this.checkKnockable();
     this.timeLeft = Math.max(0, this.timeLeft - DT);
 
+    if (this.cats.length > 0 && this.cats.every((c) => c.isStunned)) {
+      this.endMatch('cats');
+      return;
+    }
     if (this.timeLeft <= 0) {
       this.endMatch('time');
       return;
@@ -306,9 +390,103 @@ export class GameRoom {
     if (this.clients.length > 1 && alive.length <= 1) this.endMatch('last');
   }
 
+  /** 计算每名玩家的滚动噪音，并供猫 AI 与 HUD 使用 */
+  private updateNoise(beforeSpeeds: number[], groundedBefore: boolean[]): CatNoise[] {
+    const n = SOLO.cat.noise;
+    const noises: CatNoise[] = [];
+    for (let i = 0; i < this.clients.length; i++) {
+      const c = this.clients[i];
+      c.noiseRadius = 0;
+      c.noiseRatio = 0;
+      if (c.eliminated || c.held) continue;
+      const pos = c.ball.position;
+      c.noiseX = pos.x;
+      c.noiseZ = pos.z;
+      if (!groundedBefore[i]) continue;
+      const t = clamp((beforeSpeeds[i] - n.quietSpeed) / (n.maxSpeed - n.quietSpeed), 0, 1);
+      c.noiseRadius = n.maxRadius * t;
+      c.noiseRatio = t;
+      if (c.noiseRadius > 0.01) {
+        noises.push({
+          x: pos.x,
+          z: pos.z,
+          radius: c.noiseRadius,
+          big: c.ball.diameter >= SOLO.cat.stun.diameter,
+        });
+      }
+    }
+    return noises;
+  }
+
+  /** 大球贴地滚动撞到猫：撞晕；否则睡眠猫被惊醒 */
+  private checkCatContacts(beforeSpeeds: number[], groundedBefore: boolean[]) {
+    const stunCfg = SOLO.cat.stun;
+    for (let i = 0; i < this.clients.length; i++) {
+      const p = this.clients[i];
+      if (p.eliminated || p.held) continue;
+      const bp = p.ball.position;
+      const speed = beforeSpeeds[i];
+      const grounded = groundedBefore[i];
+      const big = p.ball.diameter >= stunCfg.diameter;
+      const canStunNow = big && speed >= stunCfg.minSpeed && grounded && p.anchorId === null;
+
+      for (const cat of this.cats) {
+        const cp = cat.position;
+        const dx = bp.x - cp.x;
+        const dz = bp.z - cp.z;
+        const dist = Math.hypot(dx, dz);
+        const dy = bp.y - p.ball.radius - cp.y;
+        const reach = p.ball.radius + cat.bodyRadius;
+        if (dist > reach || dy > SOLO.cat.catchHeight || dy < -0.62) continue;
+
+        if (canStunNow && p.stunHitCd <= 0 && !cat.isImmune) {
+          const wasSleeping = cat.isSleeping;
+          const victim = cat.playVictim as ClientConnection | null;
+          if (cat.stun(stunCfg.duration)) {
+            // 猫晕倒时释放嘴里正抓着的玩家
+            if (victim && victim.held) {
+              victim.held = false;
+              victim.ball.endHold(0, 0);
+            }
+            p.stunHitCd = stunCfg.hitCooldown;
+            const bv = p.ball.body.linvel();
+            if (dist > 1e-3) {
+              p.ball.body.setLinvel(
+                {
+                  x: bv.x * 0.35 - (dx / dist) * stunCfg.bounce,
+                  y: bv.y,
+                  z: bv.z * 0.35 - (dz / dist) * stunCfg.bounce,
+                },
+                true,
+              );
+            } else {
+              p.ball.body.setLinvel({ x: bv.x * 0.3, y: bv.y, z: bv.z * 0.3 }, true);
+            }
+            const allDown = this.cats.every((c) => c.isStunned);
+            this.toast(
+              allDown
+                ? `${p.name} 撞晕了最后一只猫！`
+                : wasSleeping
+                  ? `${p.name} 在睡梦中撞晕了一只猫！`
+                  : `${p.name} 撞晕了一只猫！`,
+              'success',
+            );
+            continue;
+          }
+        }
+
+        if (cat.isSleeping) {
+          cat.startleWake({ x: bp.x, z: bp.z });
+          this.toast('猫被惊醒了！', 'info', p.playerId);
+        }
+      }
+    }
+  }
+
   private tickPlayer(p: ClientConnection, input: PlayerInput, dt: number) {
     p.exposeCd = Math.max(0, p.exposeCd - dt);
     p.bumpCd = Math.max(0, p.bumpCd - dt);
+    p.stunHitCd = Math.max(0, p.stunHitCd - dt);
     for (const k of SKILLS) p.cds[k] = Math.max(0, p.cds[k] - dt);
 
     if (p.held) return;
@@ -714,9 +892,11 @@ export class GameRoom {
         c.stuckT = 0;
         continue;
       }
+      // 滚动贴地或顶墙时允许少量物理嵌入（30Hz 下可达 2cm），超过阈值才判定为真正卡住
+      const wedgeTol = Math.min(0.08, Math.max(0.035, c.ball.radius * 0.22));
       const wedged =
         deeplyWedged(this.physics, c.ball.body, c.ball.radius) ||
-        !this.room.ballFits(pos.x, pos.z, c.ball.radius) ||
+        !this.room.ballFits(pos.x, pos.z, c.ball.radius, wedgeTol) ||
         c.ball.radius * 2 > this.room.headroomAt(pos.x, pos.z) - 0.02;
       if (!wedged) {
         c.stuckT = 0;
@@ -850,6 +1030,8 @@ export class GameRoom {
       hostId: this.hostId,
       players: this.getPlayerSnapshots(),
       cat: this.cat.snapshot(),
+      cats: this.getCatSnapshots(),
+      props: this.pushItems.snapshots(),
       yarns: this.yarns.snapshots(),
       mopDown: this.room.mopDown,
     };
@@ -886,6 +1068,8 @@ export class GameRoom {
         anchorId: c.anchorId,
         anchorRope: c.anchorRope,
         windHint: this.buildWindHint(c),
+        noiseRatio: c.noiseRatio,
+        noiseRadius: c.noiseRadius,
       };
     });
   }
@@ -902,7 +1086,7 @@ export class GameRoom {
     return null;
   }
 
-  private endMatch(reason: 'time' | 'last') {
+  private endMatch(reason: 'time' | 'last' | 'cats') {
     if (this.phase === 'ended') return;
     this.phase = 'ended';
     const ranking = this.clients

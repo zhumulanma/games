@@ -8,6 +8,7 @@ import type { PlayerInput } from './game/player';
 import { HUD } from './ui/hud';
 import { NetworkClient } from './client/network';
 import { LobbyUI } from './client/lobby';
+import { lockLandscapeIfMobile } from './ui/orientation';
 import { MultiplayerGame } from './client/multiplayer';
 import { sfx } from './audio/sfx';
 import { catVoice } from './audio/catVoice';
@@ -59,11 +60,22 @@ async function boot() {
   window.addEventListener('pointerdown', unlock, { once: true });
   window.addEventListener('keydown', unlock, { once: true });
 
+  // 手机端：在大厅点击操作时尝试全屏并锁定横屏
+  document.addEventListener(
+    'click',
+    (e) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest?.('#lobby-overlay button')) lockLandscapeIfMobile();
+    },
+    true,
+  );
+
   // 先显示大厅界面
   const networkClient = new NetworkClient();
   const lobby = new LobbyUI(networkClient);
 
   lobby.onStart((isMultiplayer: boolean) => {
+    lockLandscapeIfMobile();
     if (isMultiplayer) {
       startMultiplayerGame(networkClient);
     } else {

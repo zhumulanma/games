@@ -227,8 +227,7 @@ export class Room {
   }
 
   /** 球心在 (x,z)、半径 r 时是否与静态家具分离（允许 0.02 m 接触容差） */
-  ballFits(x: number, z: number, r: number): boolean {
-    const tol = 0.02;
+  ballFits(x: number, z: number, r: number, tol = 0.02): boolean {
     if (x < r - tol || x > W - r + tol || z < r - tol || z > D - r + tol) return false;
     for (const b of this.blocked) {
       if (x > b.x0 - r + tol && x < b.x1 + r - tol && z > b.z0 - r + tol && z < b.z1 + r - tol) {

@@ -7,11 +7,16 @@ import { FollowCamera } from '../camera/followCamera';
 import { HUD } from '../ui/hud';
 import { BallPhysics, type PlayerInput } from '../shared/ballPhysics';
 import type {
+  CatSnapshot,
   PlayerRanking,
   PlayerSnapshot,
+  PushPropSnapshot,
   SnapshotMessage,
   WelcomeMessage,
 } from '../shared/protocol';
+import { SOLO } from '../config.solo';
+import { PUSH_PROP_SPOTS } from '../shared/pushProps';
+import { createPushPropMesh } from '../shared/pushPropMesh';
 import type { NetworkClient } from './network';
 import { BallView, CatView, createYarnView } from './views';
 import { anchorName, getAnchor } from '../shared/anchors';
@@ -20,7 +25,6 @@ import { TargetHighlight } from '../player/targetHighlight';
 import { music } from '../audio/music';
 import { catVoice } from '../audio/catVoice';
 import { catStateLabel } from '../game/world';
-import type { CatState } from '../game/cat';
 
 const DT = 1 / 30;
 const INTERPOLATION_MS = 100;
@@ -50,9 +54,21 @@ function fromWelcome(welcome: WelcomeMessage): SnapshotMessage {
     hostId: welcome.hostId,
     players: welcome.players,
     cat: welcome.cat,
+    cats: welcome.cats,
+    props: welcome.props,
     yarns: welcome.yarns,
     mopDown: welcome.mopDown,
   };
+}
+
+function snapshotCats(s: SnapshotMessage): CatSnapshot[] {
+  return s.cats && s.cats.length > 0 ? s.cats : [s.cat];
+}
+
+/** 联机高处小物件的纯渲染视图 */
+function createPropView(id: number): THREE.Group {
+  const def = PUSH_PROP_SPOTS.find((d) => d.id === id) ?? PUSH_PROP_SPOTS[0];
+  return createPushPropMesh(def);
 }
 
 function lerpAngle(a: number, b: number, t: number): number {
@@ -69,8 +85,9 @@ export class MultiplayerGame {
   private readonly hud = new HUD();
   private readonly controls: Controls;
   private readonly followCam: FollowCamera;
-  private readonly catView: CatView;
-  private readonly catBody: RAPIER.RigidBody;
+  private readonly catViews = new Map<number, CatView>();
+  private readonly catBodies = new Map<number, RAPIER.RigidBody>();
+  private readonly propViews = new Map<number, THREE.Group>();
   private readonly views = new Map<number, BallView>();
   private readonly remoteBodies = new Map<number, RemoteBody>();
   private readonly yarnViews = new Map<number, THREE.Group>();
@@ -114,13 +131,17 @@ export class MultiplayerGame {
     this.world = new RAPIER.World({ x: 0, y: CONFIG.world.gravity, z: 0 });
     this.world.timestep = DT;
     this.room = new Room(this.world, this.scene);
-    this.catView = new CatView(this.scene);
     this.targetHighlight = new TargetHighlight(this.scene);
-    this.catBody = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
-    this.world.createCollider(RAPIER.ColliderDesc.capsule(0.18, 0.18).setFriction(0.6), this.catBody);
+
+    for (const def of PUSH_PROP_SPOTS) {
+      const view = createPropView(def.id);
+      this.propViews.set(def.id, view);
+      this.scene.add(view);
+    }
 
     this.controls = new Controls(this.renderer.domElement, this.hud.joyBase, this.hud.joyKnob);
     this.hud.onResetView = () => this.controls.resetView();
+    this.hud.enableEnhancedHud();
     this.followCam = new FollowCamera(this.camera);
     this.applySnapshot(initial);
 
@@ -167,12 +188,46 @@ export class MultiplayerGame {
     this.scene.add(fill);
   }
 
+  private syncProps(props: PushPropSnapshot[] | undefined) {
+    if (!props) return;
+    for (const p of props) {
+      let view = this.propViews.get(p.id);
+      if (!view) {
+        view = createPropView(p.id);
+        this.propViews.set(p.id, view);
+        this.scene.add(view);
+      }
+      view.position.set(p.x, p.y, p.z);
+      if (p.qx !== undefined) view.quaternion.set(p.qx, p.qy ?? 0, p.qz ?? 0, p.qw ?? 1);
+    }
+  }
+
+  private syncCatBodies(cats: CatSnapshot[]) {
+    const ids = new Set(cats.map((c) => c.id ?? 0));
+    for (const [id, body] of this.catBodies) {
+      if (ids.has(id)) continue;
+      this.world.removeRigidBody(body);
+      this.catBodies.delete(id);
+    }
+    for (const cat of cats) {
+      const id = cat.id ?? 0;
+      if (!this.catBodies.has(id)) {
+        const body = this.world.createRigidBody(RAPIER.RigidBodyDesc.kinematicPositionBased());
+        this.world.createCollider(RAPIER.ColliderDesc.capsule(0.18, 0.18).setFriction(0.6), body);
+        this.catBodies.set(id, body);
+      }
+      if (!this.catViews.has(id)) this.catViews.set(id, new CatView(this.scene));
+    }
+  }
+
   private applySnapshot(snapshot: SnapshotMessage) {
     this.latest = snapshot;
     this.frames.push({ receivedAt: performance.now(), snapshot });
     while (this.frames.length > 30) this.frames.shift();
     this.syncPlayers(snapshot.players);
     this.syncYarns(snapshot);
+    this.syncCatBodies(snapshotCats(snapshot));
+    this.syncProps(snapshot.props);
 
     const self = snapshot.players.find((p) => p.id === this.network.playerId);
     if (self) {
@@ -376,7 +431,10 @@ export class MultiplayerGame {
       remote.body.setNextKinematicTranslation({ x: p.x, y: p.y, z: p.z });
       this.updateRemoteCollider(remote, p.diameter / 2);
     }
-    this.catBody.setNextKinematicTranslation({ x: sample.cat.x, y: 0.36, z: sample.cat.z });
+    for (const cat of snapshotCats(sample)) {
+      const body = this.catBodies.get(cat.id ?? 0);
+      if (body) body.setNextKinematicTranslation({ x: cat.x, y: cat.y + 0.36, z: cat.z });
+    }
   }
 
   private sample(time: number): SnapshotMessage | null {
@@ -414,16 +472,43 @@ export class MultiplayerGame {
         diameter: THREE.MathUtils.lerp(prev.diameter, p.diameter, t),
       };
     });
+    const aCats = new Map(snapshotCats(a.snapshot).map((c) => [c.id ?? 0, c]));
+    const cats = snapshotCats(b.snapshot).map((cat) => {
+      const prev = aCats.get(cat.id ?? 0) ?? cat;
+      return {
+        ...cat,
+        x: THREE.MathUtils.lerp(prev.x, cat.x, t),
+        y: THREE.MathUtils.lerp(prev.y, cat.y, t),
+        z: THREE.MathUtils.lerp(prev.z, cat.z, t),
+        yaw: lerpAngle(prev.yaw, cat.yaw, t),
+      };
+    });
+    const aProps = new Map((a.snapshot.props ?? []).map((p) => [p.id, p]));
+    const props = (b.snapshot.props ?? []).map((p) => {
+      const prev = aProps.get(p.id) ?? p;
+      const merged: PushPropSnapshot = {
+        ...p,
+        x: THREE.MathUtils.lerp(prev.x, p.x, t),
+        y: THREE.MathUtils.lerp(prev.y, p.y, t),
+        z: THREE.MathUtils.lerp(prev.z, p.z, t),
+      };
+      if (p.qx !== undefined && prev.qx !== undefined) {
+        const qa = new THREE.Quaternion(prev.qx, prev.qy ?? 0, prev.qz ?? 0, prev.qw ?? 1);
+        const qb = new THREE.Quaternion(p.qx, p.qy ?? 0, p.qz ?? 0, p.qw ?? 1);
+        qa.slerp(qb, t);
+        merged.qx = qa.x;
+        merged.qy = qa.y;
+        merged.qz = qa.z;
+        merged.qw = qa.w;
+      }
+      return merged;
+    });
     return {
       ...b.snapshot,
       players,
-      cat: {
-        ...b.snapshot.cat,
-        x: THREE.MathUtils.lerp(a.snapshot.cat.x, b.snapshot.cat.x, t),
-        y: THREE.MathUtils.lerp(a.snapshot.cat.y, b.snapshot.cat.y, t),
-        z: THREE.MathUtils.lerp(a.snapshot.cat.z, b.snapshot.cat.z, t),
-        yaw: lerpAngle(a.snapshot.cat.yaw, b.snapshot.cat.yaw, t),
-      },
+      cats,
+      cat: cats[0] ?? b.snapshot.cat,
+      props,
     };
   }
 
@@ -453,26 +538,41 @@ export class MultiplayerGame {
       }
     }
 
-    let catLook: THREE.Vector3 | null = null;
-    const targetId = sample.cat.targetId;
-    if (targetId !== undefined) {
-      const tp = byId.get(targetId);
-      if (tp) catLook = new THREE.Vector3(tp.x, tp.y, tp.z);
+    for (const cat of snapshotCats(sample)) {
+      const id = cat.id ?? 0;
+      let view = this.catViews.get(id);
+      if (!view) {
+        view = new CatView(this.scene);
+        this.catViews.set(id, view);
+      }
+      let catLook: THREE.Vector3 | null = null;
+      if (cat.targetId !== undefined) {
+        const tp = byId.get(cat.targetId);
+        if (tp) catLook = new THREE.Vector3(tp.x, tp.y, tp.z);
+      }
+      view.update(cat, dt, catLook);
     }
-    this.catView.update(sample.cat, dt, catLook);
+    this.syncProps(sample.props);
     this.syncLinkVisuals(sample);
     this.syncWindHint(sample, dt);
     if (cameraTarget) this.followCam.update(dt, cameraTarget, cameraRadius, this.controls.yaw, this.controls.pitch, cameraSpeed);
     this.room.updateWallCutaway(this.camera.position.x, this.camera.position.z, dt);
 
-    // 紧张度：猫离自己越近、处于追击/扑击时越高
+    // 紧张度：未晕/未睡的猫离自己越近、处于追击/扑击时越高
     const self = this.localBall?.position;
     if (self && !this.ended) {
-      const d = Math.hypot(sample.cat.x - self.x, sample.cat.z - self.z);
-      let tension = 1 - d / 9;
-      if (sample.cat.state === 'CHASE') tension += 0.18;
-      else if (sample.cat.state === 'POUNCE') tension += 0.32;
-      else if (sample.cat.state === 'PLAY') tension += 0.1;
+      let minDist = Infinity;
+      let tension = 0;
+      for (const cat of snapshotCats(sample)) {
+        if (cat.state === 'STUNNED') continue;
+        const d = Math.hypot(cat.x - self.x, cat.z - self.z) + (cat.state === 'SLEEP' ? 4 : 0);
+        if (d < minDist) minDist = d;
+        if (cat.state === 'CHASE' || cat.state === 'POUNCE') tension = Math.max(tension, 1 - d / 9 + 0.18);
+        else if (cat.state === 'PLAY') tension = Math.max(tension, 1 - d / 9 + 0.1);
+        else if (cat.state === 'INVESTIGATE' || cat.state === 'GO_SLEEP') tension = Math.max(tension, 1 - d / 9 + 0.05);
+      }
+      if (minDist === Infinity) tension = 0.15;
+      else tension = Math.max(tension, 1 - minDist / 9);
       music.update(dt, clamp(tension, 0, 1), this.latest.phase === 'running');
     } else {
       music.update(dt, 0, false);
@@ -594,17 +694,16 @@ export class MultiplayerGame {
     this.hud.setTimer(this.latest.timeLeft);
     this.hud.setExposed(!!self && self.exposed && !self.eliminated);
 
-    const catState = this.latest.cat.state as CatState;
-    this.hud.setCats([
-      {
-        state: catState,
-        label: catStateLabel(catState),
-        stunLeft: 0,
-        fatigue: 0,
-        x: this.latest.cat.x,
-        z: this.latest.cat.z,
-      },
-    ]);
+    this.hud.setCats(
+      snapshotCats(this.latest).map((cat) => ({
+        state: cat.state,
+        label: catStateLabel(cat.state),
+        stunLeft: cat.stunLeft ?? 0,
+        fatigue: cat.fatigue ?? 0,
+        x: cat.x,
+        z: cat.z,
+      })),
+    );
     const localPos = this.localBall?.position;
     const radarX = localPos ? localPos.x : self?.x;
     const radarZ = localPos ? localPos.z : self?.z;
@@ -612,6 +711,8 @@ export class MultiplayerGame {
       this.hud.setRadar(radarX, radarZ, this.controls.yaw);
     }
     if (self) {
+      this.hud.setGrowth(self.diameter, SOLO.cat.stun.diameter);
+      this.hud.setNoise(self.noiseRatio ?? 0, self.noiseRadius ?? 0);
       const casting = self.casting
         ? { type: self.casting.type, t: self.casting.progress * CONFIG.skills[self.casting.type].cast }
         : null;
@@ -641,7 +742,7 @@ export class MultiplayerGame {
     this.toasts.push({ text, life: 2.4 });
   }
 
-  private onEnd(ranking: PlayerRanking[], reason: 'time' | 'last') {
+  private onEnd(ranking: PlayerRanking[], reason: 'time' | 'last' | 'cats') {
     if (this.ended) return;
     this.ended = true;
     music.stop();
@@ -653,7 +754,8 @@ export class MultiplayerGame {
       out: p.eliminated,
     }));
     const winner = ranking[0]?.id === this.network.playerId;
-    this.hud.showEnd(winner ? '你赢了' : reason === 'time' ? '时间到' : '本局结束', rows);
+    const title = reason === 'cats' ? '撞晕了所有猫！' : winner ? '你赢了' : reason === 'time' ? '时间到' : '本局结束';
+    this.hud.showEnd(title, rows);
   }
 
   private onResize = () => {

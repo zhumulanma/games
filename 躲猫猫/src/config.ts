@@ -59,8 +59,8 @@ export const CONFIG = {
     tighten: { cast: 1.2, cd: 3 },
     /** 放松按住即生效，不读条无冷却 */
     relax: { cast: 0, cd: 0 },
-    /** 缠绕玩家时，需要比对方直径大至少 0.5 m 才能抢走末根毛线 */
-    wind: { cast: 1.5, cd: 0.4, playerRange: 1.35, stealGap: 0.5 },
+    /** 缠绕玩家时，需要比对方直径大至少 0.2 m 才能抢走末根毛线 */
+    wind: { cast: 1.5, cd: 0.4, playerRange: 1.35, stealGap: 0.2 },
     cut: { cast: 0.4, cd: 6 },
   },
 

@@ -14,6 +14,6 @@
     "noUnusedLocals": false,
     "noUnusedParameters": false
   },
-  "include": ["src/server/**/*", "src/shared/**/*", "src/config.ts"],
+  "include": ["src/server/**/*", "src/shared/**/*", "src/config.ts", "src/config.solo.ts"],
   "exclude": ["node_modules", "dist"]
 }

@@ -181,7 +181,7 @@ export class GameWorld {
     if (p.alive) this.handleCatContact(p, before, groundedBefore);
 
     // 高处小物件：从高处坠落砸中猫时，效果与毛线球撞晕一致
-    this.pushItems.update(dt, this.cats, (wasSleeping) => {
+    this.pushItems.update(dt, this.cats, p.alive ? [p] : [], (wasSleeping) => {
       sfx.impact();
       screenShake(1.3);
       const allDown = this.cats.every((c) => c.isStunned);
@@ -656,9 +656,10 @@ export class GameWorld {
       p.stuckT = 0;
       return;
     }
+    const wedgeTol = Math.min(0.08, Math.max(0.035, p.ball.radius * 0.22));
     const wedged =
       deeplyWedged(this.physics, p.ball.body, p.ball.radius) ||
-      !this.room.ballFits(pos.x, pos.z, p.ball.radius) ||
+      !this.room.ballFits(pos.x, pos.z, p.ball.radius, wedgeTol) ||
       p.ball.radius * 2 > this.room.headroomAt(pos.x, pos.z) - 0.02;
     if (!wedged) {
       p.stuckT = 0;

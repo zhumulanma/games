@@ -33,6 +33,8 @@ export interface WelcomeMessage {
   players: PlayerSnapshot[];
   yarns: YarnSnapshot[];
   cat: CatSnapshot;
+  cats?: CatSnapshot[];
+  props?: PushPropSnapshot[];
   mopDown: boolean;
 }
 
@@ -44,6 +46,8 @@ export interface SnapshotMessage {
   hostId: number;
   players: PlayerSnapshot[];
   cat: CatSnapshot;
+  cats?: CatSnapshot[];
+  props?: PushPropSnapshot[];
   yarns: YarnSnapshot[];
   mopDown: boolean;
 }
@@ -57,7 +61,7 @@ export interface EventMessage {
 export interface EndMessage {
   type: 'end';
   ranking: PlayerRanking[];
-  reason: 'time' | 'last';
+  reason: 'time' | 'last' | 'cats';
 }
 
 export interface ErrorMessage {
@@ -100,17 +104,51 @@ export interface PlayerSnapshot {
   anchorId: number | null;
   anchorRope: number;
   windHint: WindHint | null;
+  /** 本帧滚动动静比例（0~1）与动静半径（米） */
+  noiseRatio?: number;
+  noiseRadius?: number;
 }
 
+export type CatState =
+  | 'PATROL'
+  | 'CHASE'
+  | 'POUNCE'
+  | 'PLAY'
+  | 'RETREAT'
+  | 'INVESTIGATE'
+  | 'STUNNED'
+  | 'DODGE'
+  | 'GO_SLEEP'
+  | 'SLEEP';
+
 export interface CatSnapshot {
+  id?: number;
   x: number;
   y: number;
   z: number;
   yaw: number;
-  state: 'PATROL' | 'CHASE' | 'POUNCE' | 'PLAY';
+  state: CatState;
   targetId?: number;
   /** 腾空阶段（跳跃），用于联机播放跳跃姿态与音效 */
   airborne?: boolean;
+  /** 眩晕剩余时间 */
+  stunLeft?: number;
+  /** 疲劳比例 0~1 */
+  fatigue?: number;
+}
+
+/** 高处可推动小物件的同步快照 */
+export interface PushPropSnapshot {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  /** 旋转四元数（服务端物理同步，可选以兼容旧快照） */
+  qx?: number;
+  qy?: number;
+  qz?: number;
+  qw?: number;
+  armed: boolean;
 }
 
 export interface YarnSnapshot {

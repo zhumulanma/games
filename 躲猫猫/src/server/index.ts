@@ -11,17 +11,28 @@ import type { JoinMessage, InputMessage } from '../shared/protocol';
 const PORT = 8787;
 const rooms = new Map<string, GameRoom>();
 
-/** 获取局域网 IP 地址 */
+/** 获取局域网 IP 地址：排除 Tailscale 等虚拟网卡，优先 Wi-Fi 私网地址 */
 function getLocalIP(): string {
   const nets = networkInterfaces();
+  const virtualNic = /tailscale|tun|tap|vethernet|loopback|docker|vmware|vbox|virtual|hyper-v|wsl|zerotier/i;
+  const candidates: { name: string; address: string; score: number }[] = [];
+
   for (const name of Object.keys(nets)) {
+    if (virtualNic.test(name)) continue;
     for (const net of nets[name] || []) {
-      if (net.family === 'IPv4' && !net.internal) {
-        return net.address;
-      }
+      if (net.family !== 'IPv4' || net.internal || net.address.startsWith('169.254.')) continue;
+      let score = 0;
+      if (/wlan|wi-?fi|无线/i.test(name)) score += 20;
+      if (net.address.startsWith('192.168.')) score += 10;
+      else if (net.address.startsWith('10.')) score += 6;
+      else if (/^172\.(1[6-9]|2\d|3[01])\./.test(net.address)) score += 5;
+      else if (net.address.startsWith('100.')) score -= 10; // Tailscale 等 CGNAT 网段
+      candidates.push({ name, address: net.address, score });
     }
   }
-  return 'localhost';
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates[0]?.address ?? 'localhost';
 }
 
 /** 生成房间码 */

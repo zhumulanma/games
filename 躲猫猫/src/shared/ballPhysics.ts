@@ -241,6 +241,11 @@ export class BallPhysics {
     }
   }
 
+  /** 是否贴地（滚动噪音与撞晕判定使用） */
+  get grounded(): boolean {
+    return this.isGrounded();
+  }
+
   private isGrounded(): boolean {
     const p = this.body.translation();
     const ray = new RAPIER.Ray(p, { x: 0, y: -1, z: 0 });

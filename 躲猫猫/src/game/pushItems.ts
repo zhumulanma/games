@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { SOLO } from '../config.solo';
+import { PUSH_PROP_PHYSICS, PUSH_PROP_SPOTS, type PushItemDef } from '../shared/pushProps';
+import { createPushPropMesh } from '../shared/pushPropMesh';
 import type { Room } from '../scene/room';
 import type { Cat } from './cat';
 
@@ -9,15 +11,6 @@ export interface PushPropView {
   y: number;
   z: number;
   armed: boolean;
-}
-
-interface PushItemDef {
-  x: number;
-  z: number;
-  radius: number;
-  halfHeight: number;
-  color: number;
-  lid: number;
 }
 
 interface PushItem {
@@ -29,22 +22,14 @@ interface PushItem {
   lastSupportY: number;
   /** 已从高处坠落且尚未落地/砸中，具备砸晕猫的条件 */
   armed: boolean;
+  /** 玩家最近接触推动后的剩余有效时长（秒）：只有玩家推落的小物件才允许砸晕猫 */
+  playerPushT: number;
   hitCd: number;
 }
 
-/** 少量摆放在较高家具顶部的小罐子/小物件，可被玩家滚动推动 */
-const SPOTS: PushItemDef[] = [
-  // 中部抽屉柜（1.2m）
-  { x: 11.75, z: 10.94, radius: 0.095, halfHeight: 0.11, color: 0x4f8fa8, lid: 0xe8dcc8 },
-  // 东北抽屉柜（1.2m）
-  { x: 17.5, z: 11.38, radius: 0.09, halfHeight: 0.12, color: 0xc95a4a, lid: 0xe8dcc8 },
-  // 中部书架顶木平台（2.0m）
-  { x: 11.75, z: 8.475, radius: 0.105, halfHeight: 0.13, color: 0xd6a34a, lid: 0x8b5e34 },
-  // 西侧高柜（2.0m）
-  { x: 0.8, z: 8.7, radius: 0.09, halfHeight: 0.125, color: 0x7f9a6a, lid: 0xe8dcc8 },
-  // 东北高柜（2.0m）
-  { x: 17.4, z: 13.45, radius: 0.1, halfHeight: 0.115, color: 0x9a74b0, lid: 0xe8dcc8 },
-];
+type PushPlayer = { ball: { body: RAPIER.RigidBody; radius: number } };
+
+const SPOTS: PushItemDef[] = PUSH_PROP_SPOTS;
 
 const CAT_HEIGHT = 0.96;
 const CAT_CAPSULE_RADIUS = 0.3;
@@ -67,24 +52,30 @@ export class PushItems {
 
   private spawn(def: PushItemDef) {
     const top = this.room.groundHeightAt(def.x, def.z);
-    const y = top + def.halfHeight + 0.004;
+    const y = top + def.hy + 0.004;
 
-    const group = this.createMesh(def);
+    const group = createPushPropMesh(def);
     group.position.set(def.x, y, def.z);
     this.scene.add(group);
 
     const body = this.physics.createRigidBody(
       RAPIER.RigidBodyDesc.dynamic()
         .setTranslation(def.x, y, def.z)
-        .setLinearDamping(0.2)
-        .setAngularDamping(0.45)
+        .setLinearDamping(PUSH_PROP_PHYSICS.linearDamping)
+        .setAngularDamping(PUSH_PROP_PHYSICS.angularDamping)
+        // 锁定全部旋转：只做水平滑移，防止倾倒或转开后毛线球从旁边绕过/跨过
+        .enabledRotations(false, false, false)
         .setCcdEnabled(true),
     );
+    const colliderDesc =
+      def.kind === 'vase'
+        ? RAPIER.ColliderDesc.cylinder(def.hy, def.radius)
+        : RAPIER.ColliderDesc.cuboid(def.hx, def.hy, def.hz);
     this.physics.createCollider(
-      RAPIER.ColliderDesc.cylinder(def.halfHeight, def.radius)
-        .setFriction(0.55)
-        .setRestitution(0.24)
-        .setDensity(320),
+      colliderDesc
+        .setMass(def.mass)
+        .setFriction(PUSH_PROP_PHYSICS.friction)
+        .setRestitution(PUSH_PROP_PHYSICS.restitution),
       body,
     );
 
@@ -92,64 +83,38 @@ export class PushItems {
       body,
       group,
       radius: def.radius,
-      halfHeight: def.halfHeight,
+      halfHeight: def.hy,
       lastSupportY: top,
       armed: false,
+      playerPushT: 0,
       hitCd: 0,
     });
   }
 
-  private createMesh(def: PushItemDef): THREE.Group {
-    const group = new THREE.Group();
-    const bodyMat = new THREE.MeshStandardMaterial({
-      color: def.color,
-      roughness: 0.62,
-      metalness: 0.12,
-    });
-    const lidMat = new THREE.MeshStandardMaterial({
-      color: def.lid,
-      roughness: 0.5,
-      metalness: 0.28,
-    });
-
-    const can = new THREE.Mesh(
-      new THREE.CylinderGeometry(def.radius, def.radius * 0.95, def.halfHeight * 2, 14),
-      bodyMat,
-    );
-    can.castShadow = true;
-    can.receiveShadow = true;
-    group.add(can);
-
-    const lid = new THREE.Mesh(
-      new THREE.CylinderGeometry(def.radius * 1.04, def.radius * 1.04, 0.034, 14),
-      lidMat,
-    );
-    lid.position.y = def.halfHeight - 0.012;
-    lid.castShadow = true;
-    group.add(lid);
-
-    const band = new THREE.Mesh(
-      new THREE.TorusGeometry(def.radius * 1.01, 0.011, 6, 18),
-      lidMat,
-    );
-    band.rotation.x = Math.PI / 2;
-    band.position.y = -def.halfHeight * 0.15;
-    group.add(band);
-
-    return group;
-  }
-
   /**
    * 每帧在物理步进后调用：更新坠落状态并检测是否砸中猫。
+   * @param players 用于判定小物件是否被玩家推动（猫自己撞落的不砸晕猫）
    * @param onStun 成功砸晕一只猫时回调，参数表示猫被砸中前是否在睡觉
    */
-  update(dt: number, cats: Cat[], onStun?: (wasSleeping: boolean) => void) {
+  update(dt: number, cats: Cat[], players: ReadonlyArray<PushPlayer>, onStun?: (wasSleeping: boolean) => void) {
     const cfg = SOLO.pushProps;
 
     for (const item of this.items) {
       item.hitCd = Math.max(0, item.hitCd - dt);
+      item.playerPushT = Math.max(0, item.playerPushT - dt);
       const t = item.body.translation();
       const v = item.body.linvel();
+
+      // 检测玩家毛线球是否在顶着小物件：刷新玩家推动标记
+      for (const p of players) {
+        const bp = p.ball.body.translation();
+        const br = p.ball.radius;
+        if (Math.hypot(t.x - bp.x, t.z - bp.z) > item.radius + br + 0.12) continue;
+        if (Math.abs(t.y - bp.y) > item.halfHeight + br + 0.12) continue;
+        item.playerPushT = 1.5;
+        break;
+      }
+
       const bottom = t.y - item.halfHeight;
       // 高度感知的支撑面：在桥/桌下方时不会被错误抬到台面上
       const supportY = this.room.supportHeightAt(t.x, t.z, bottom + 0.08);
@@ -159,12 +124,14 @@ export class PushItems {
         // 落在家具或地面上：记录当前支撑面并解除坠落状态，地面上滚动不会再砸晕猫
         item.lastSupportY = supportY;
         item.armed = false;
+        if (supportY < cfg.minSourceHeight) item.playerPushT = 0;
       } else if (
         !item.armed &&
+        item.playerPushT > 0 &&
         item.lastSupportY >= cfg.minSourceHeight &&
         v.y < -cfg.minFallSpeed
       ) {
-        // 从较高的家具顶面滑落并开始下坠：具备砸晕猫的条件
+        // 被玩家从较高的家具顶面推落并开始下坠：具备砸晕猫的条件
         item.armed = true;
       }
 
@@ -192,6 +159,7 @@ export class PushItems {
         item.hitCd = cfg.hitCooldown;
         // 弹开后不再继承原先的高度，避免一次坠落连续砸晕多只猫
         item.lastSupportY = 0;
+        item.playerPushT = 0;
 
         // 从猫身上弹开，避免继续压在同一只猫头顶
         const len = Math.hypot(dx, dz) || 1;

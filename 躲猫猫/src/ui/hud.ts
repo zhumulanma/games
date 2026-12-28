@@ -147,15 +147,20 @@ export class HUD {
     }
   }
 
-  /** 单机模式启用成长目标、动静与撞晕计数 */
-  enableSoloHud() {
+  /** 启用成长目标、动静与撞晕计数（单机与联机共用） */
+  enableEnhancedHud() {
     this.soloMode = true;
     this.elGrowth.classList.remove('hidden');
     this.elNoise.classList.remove('hidden');
-    this.elHint.textContent = '左半屏滚动 · 右半屏视角 · 靠近毛线/挂点按住缠绕 · 达标后滚动撞猫';
     const label = Number.isInteger(RADAR_RANGE) ? `${RADAR_RANGE}m` : `${RADAR_RANGE.toFixed(1)}m`;
     const radarLabel = document.getElementById('radar-label');
     if (radarLabel) radarLabel.textContent = `雷达 ${label}`;
+  }
+
+  /** 单机模式启用成长目标、动静与撞晕计数 */
+  enableSoloHud() {
+    this.enableEnhancedHud();
+    this.elHint.textContent = '左半屏滚动 · 右半屏视角 · 靠近毛线/挂点按住缠绕 · 达标后滚动撞猫';
   }
 
   private bindSkill(el: HTMLElement, type: SkillType) {

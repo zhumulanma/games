@@ -191,9 +191,8 @@ export class RoomPhysics {
     return !this.catBlocked.some((b) => x > b.x0 - r && x < b.x1 + r && z > b.z0 - r && z < b.z1 + r);
   }
 
-  /** 球心在 (x,z)、半径 r 时是否与静态家具分离（允许 0.02 m 接触容差） */
-  ballFits(x: number, z: number, r: number): boolean {
-    const tol = 0.02;
+  /** 球心在 (x,z)、半径 r 时是否与静态家具分离（tol 为允许的嵌入容差，默认 0.02 m） */
+  ballFits(x: number, z: number, r: number, tol = 0.02): boolean {
     if (x < r - tol || x > W - r + tol || z < r - tol || z > D - r + tol) return false;
     return !this.blocked.some(
       (b) => x > b.x0 - r + tol && x < b.x1 + r - tol && z > b.z0 - r + tol && z < b.z1 + r - tol,
