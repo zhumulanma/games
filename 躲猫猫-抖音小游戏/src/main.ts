@@ -3,7 +3,7 @@ import './platform/shim';
 
 import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
-import { CONFIG } from './config';
+import { CONFIG, getDifficulty, setDifficulty, type Difficulty } from './config';
 import { Room } from './scene/room';
 import { Controls } from './input/controls';
 import { FollowCamera } from './camera/followCamera';
@@ -22,6 +22,7 @@ import {
   clearMainScreen,
   getLaunchQuery,
   getMainContext,
+  getStorage,
   initMainCanvas,
   now,
   onAppHide,
@@ -34,6 +35,7 @@ import {
 import { TouchRouter } from './platform/touch';
 
 const FIXED_DT = 1 / 60;
+const DIFFICULTY_STORAGE_KEY = 'hide_seek_difficulty';
 
 type Mode = 'boot' | 'menu' | 'game';
 
@@ -133,6 +135,7 @@ function startMenuLoop() {
     debugState.screen = 'menu';
     debugState.ready = true;
     debugState.game = null;
+    debugState.difficulty = getDifficulty();
     debugState.audioMode = getAudioMode();
     syncDebugStorage();
     menuRaf = requestFrame(frame);
@@ -214,7 +217,15 @@ async function startSoloGame() {
 
     const query = getLaunchQuery();
     const rawCats = Number(query.cats);
-    const catCount = rawCats === 2 || rawCats === 3 ? rawCats : undefined;
+    const difficulty = getDifficulty();
+    const catCount =
+      rawCats === 2 || rawCats === 3
+        ? rawCats
+        : difficulty === 'easy'
+          ? 2
+          : difficulty === 'hard'
+            ? 3
+            : undefined;
     const game = new GameWorld(world, scene, room, catCount);
     music.start();
     catVoice.preload();
@@ -352,6 +363,7 @@ async function startSoloGame() {
       debugState.viewport = { w: Math.round(viewport.width), h: Math.round(viewport.height) };
       debugState.audioMode = getAudioMode();
       debugState.game = {
+        difficulty: getDifficulty(),
         fps: Math.round(fps),
         timeElapsed: Number(game.timeElapsed.toFixed(1)),
         over: game.over,
@@ -431,9 +443,19 @@ async function boot() {
     debugState.audioMode = getAudioMode();
   };
 
+  const saved = getStorage(DIFFICULTY_STORAGE_KEY);
+  const initialDifficulty: Difficulty = saved === 'easy' || saved === 'hard' ? saved : 'normal';
+  setDifficulty(initialDifficulty);
+
   menu = new MenuUI();
-  menu.onStart = () => {
+  menu.onStart = (difficulty) => {
+    setDifficulty(difficulty);
+    setStorage(DIFFICULTY_STORAGE_KEY, difficulty);
     void startSoloGame();
+  };
+  menu.onDifficultyChange = (difficulty) => {
+    setDifficulty(difficulty);
+    setStorage(DIFFICULTY_STORAGE_KEY, difficulty);
   };
 
   onAppShow(() => {

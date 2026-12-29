@@ -180,7 +180,7 @@ export class GameWorld {
     if (p.alive) this.handleCatContact(p, before, groundedBefore);
 
     // 高处小物件：从高处坠落砸中猫时，效果与毛线球撞晕一致
-    this.pushItems.update(dt, this.cats, (wasSleeping) => {
+    this.pushItems.update(dt, this.cats, p.alive ? [p] : [], (wasSleeping) => {
       sfx.impact();
       screenShake(1.3);
       const allDown = this.cats.every((c) => c.isStunned);
