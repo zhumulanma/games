@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { makeExposedThread, makeYarnTexture } from '../player/ball';
+import { createYarnBallMesh, makeExposedThread } from '../player/ball';
 import type { CatSnapshot, YarnSnapshot } from '../shared/protocol';
 import { CatModel, type CatAnimState } from '../game/catModel';
 import { CONFIG } from '../config';
@@ -8,17 +8,13 @@ import { catVoice } from '../audio/catVoice';
 
 /** 联机毛线球纯渲染视图 */
 export class BallView {
-  readonly mesh: THREE.Mesh;
+  readonly mesh: THREE.Group;
   private readonly ring: THREE.Mesh;
   private readonly thread: THREE.Group;
   private ringT = 0;
 
   constructor(private readonly scene: THREE.Scene, color: number) {
-    this.mesh = new THREE.Mesh(
-      new THREE.SphereGeometry(1, 28, 20),
-      new THREE.MeshStandardMaterial({ map: makeYarnTexture(new THREE.Color(color)), roughness: 0.95 }),
-    );
-    this.mesh.castShadow = true;
+    this.mesh = createYarnBallMesh(new THREE.Color(color));
     scene.add(this.mesh);
 
     this.ring = new THREE.Mesh(
@@ -62,8 +58,16 @@ export class BallView {
 
   dispose() {
     this.scene.remove(this.mesh, this.ring, this.thread);
-    this.mesh.geometry.dispose();
-    (this.mesh.material as THREE.Material).dispose();
+    // 几何体在多个毛线球之间共享缓存，只释放本实例独有的材质与贴图
+    for (const group of [this.mesh, this.thread]) {
+      group.traverse((obj) => {
+        const mat = (obj as THREE.Mesh).material as THREE.MeshStandardMaterial | undefined;
+        if (mat && !Array.isArray(mat)) {
+          mat.map?.dispose();
+          mat.dispose();
+        }
+      });
+    }
     this.ring.geometry.dispose();
     (this.ring.material as THREE.Material).dispose();
   }

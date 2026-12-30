@@ -2,35 +2,79 @@ import * as THREE from 'three';
 import RAPIER from '@dimforge/rapier3d-compat';
 import { CONFIG, diameterFromYarn, maxSpeedOf } from '../config';
 import { canvasToTexture } from '../platform/texture';
+import { YARN_PARTS } from '../assets/yarnMeshData';
+import { getModelGeometry } from '../platform/meshData';
 
-/** 程序化生成毛线纹理（斜向纤维 + 缠绕条纹） */
+/** 程序化生成三股加捻毛线纹理：斜向股线明暗带 + 纤维丝与毛刺，沿 UV 的 u 方向为线股走向 */
 export function makeYarnTexture(color: THREE.Color): THREE.Texture {
-  const size = 256;
+  const w = 256;
+  const h = 128;
   const canvas = document.createElement('canvas');
-  canvas.width = canvas.height = size;
+  canvas.width = w;
+  canvas.height = h;
   const ctx = canvas.getContext('2d')!;
+  const base = color.clone();
+  const light = base.clone().lerp(new THREE.Color(0xffffff), 0.5);
+  const dark = base.clone().multiplyScalar(0.46);
+  const groove = base.clone().multiplyScalar(0.3);
+  const rgb = (c: THREE.Color, a: number) =>
+    `rgba(${(c.r * 255) | 0},${(c.g * 255) | 0},${(c.b * 255) | 0},${a})`;
 
-  ctx.fillStyle = `#${color.getHexString()}`;
-  ctx.fillRect(0, 0, size, size);
+  ctx.fillStyle = `#${base.getHexString()}`;
+  ctx.fillRect(0, 0, w, h);
 
-  for (let i = 0; i < 220; i++) {
-    const x = Math.random() * size;
-    const y = Math.random() * size;
-    const len = 24 + Math.random() * 70;
-    ctx.strokeStyle = Math.random() > 0.5 ? 'rgba(255,255,255,0.22)' : 'rgba(0,0,0,0.16)';
-    ctx.lineWidth = 2 + Math.random() * 2;
+  // 三股纱线加捻形成的斜向股线：暗槽 → 受光面 → 高光 → 回落，在 u 方向无缝重复
+  const spacing = 13;
+  for (let x = -h - spacing; x < w + h + spacing; x += spacing) {
+    const grad = ctx.createLinearGradient(x, 0, x + spacing, 0);
+    grad.addColorStop(0, rgb(groove, 0.62));
+    grad.addColorStop(0.2, rgb(dark, 0.5));
+    grad.addColorStop(0.5, rgb(light, 0.44));
+    grad.addColorStop(0.72, rgb(light, 0.16));
+    grad.addColorStop(1, rgb(groove, 0.62));
+    ctx.fillStyle = grad;
     ctx.beginPath();
-    ctx.moveTo(x, y);
-    ctx.lineTo(x + len * 0.55, y + len * 0.85);
-    ctx.stroke();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x + h, h);
+    ctx.lineTo(x + h + spacing, h);
+    ctx.lineTo(x + spacing, 0);
+    ctx.closePath();
+    ctx.fill();
   }
 
-  for (let i = -size; i < size; i += 18) {
-    ctx.strokeStyle = 'rgba(0,0,0,0.10)';
-    ctx.lineWidth = 6;
+  // 沿捻向的细纤维丝（与股线平行，模拟羊毛纤维束）
+  const rnd = (() => {
+    let s = 0x9e3779b9;
+    return () => {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  })();
+  for (let i = 0; i < 900; i++) {
+    const x = rnd() * w;
+    const y = rnd() * h;
+    const len = 4 + rnd() * 10;
+    const a = 0.06 + rnd() * 0.16;
+    ctx.strokeStyle = rnd() < 0.55 ? rgb(light, a) : rgb(groove, a);
+    ctx.lineWidth = 1;
+    for (const dx of [-w, 0, w]) {
+      ctx.beginPath();
+      ctx.moveTo(x + dx, y);
+      ctx.lineTo(x + dx + len, y + len);
+      ctx.stroke();
+    }
+  }
+
+  // 翘起的短毛刺
+  for (let i = 0; i < 260; i++) {
+    const x = rnd() * w;
+    const y = rnd() * h;
+    const a = 0.08 + rnd() * 0.14;
+    ctx.strokeStyle = rgb(light, a);
+    ctx.lineWidth = 1;
     ctx.beginPath();
-    ctx.moveTo(i, 0);
-    ctx.lineTo(i + size, size);
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + (rnd() - 0.5) * 5, y + (rnd() - 0.5) * 5);
     ctx.stroke();
   }
 
@@ -42,30 +86,46 @@ export function makeYarnTexture(color: THREE.Color): THREE.Texture {
   return tex;
 }
 
+/** 用 Blender 导出的缠绕毛线几何体生成毛线球（几何体在实例间共享） */
+export function createYarnBallMesh(color: THREE.Color): THREE.Group {
+  const group = new THREE.Group();
+  const tex = makeYarnTexture(color);
+  const mainMat = new THREE.MeshStandardMaterial({ map: tex, roughness: 0.95, metalness: 0 });
+  const coreMat = new THREE.MeshStandardMaterial({
+    map: tex,
+    color: color.clone().multiplyScalar(0.52),
+    roughness: 0.98,
+    metalness: 0,
+  });
+  for (const part of YARN_PARTS) {
+    if (part.joint !== 'ball') continue;
+    const mesh = new THREE.Mesh(getModelGeometry(part), part.material === 'yarn_core' ? coreMat : mainMat);
+    mesh.castShadow = true;
+    group.add(mesh);
+  }
+  return group;
+}
+
 /** 露出线头时的散线模型：贴球、短小，颜色与玩家毛线一致 */
 export function makeExposedThread(color: number): THREE.Group {
   const group = new THREE.Group();
   const tint = new THREE.Color(color);
   const mat = new THREE.MeshStandardMaterial({
-    color: tint,
+    map: makeYarnTexture(tint),
+    color: tint.clone().lerp(new THREE.Color(0xffffff), 0.25),
     emissive: tint.clone().multiplyScalar(0.45),
     emissiveIntensity: 0.7,
     roughness: 0.65,
   });
   mat.toneMapped = false;
 
-  const curl = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0.11, 0.04, 0.07),
-    new THREE.Vector3(0.16, 0.09, 0.1),
-    new THREE.Vector3(0.17, 0.13, 0.08),
-    new THREE.Vector3(0.19, 0.11, 0.12),
-  ]);
-  const tube = new THREE.Mesh(new THREE.TubeGeometry(curl, 14, 0.012, 6, false), mat);
-  tube.castShadow = true;
-  const tip = new THREE.Mesh(new THREE.SphereGeometry(0.022, 8, 6), mat);
-  tip.position.copy(curl.getPoint(1));
-  tube.add(tip);
-  group.add(tube);
+  for (const part of YARN_PARTS) {
+    if (part.joint !== 'thread') continue;
+    const mesh = new THREE.Mesh(getModelGeometry(part), mat);
+    mesh.scale.setScalar(0.15);
+    mesh.castShadow = true;
+    group.add(mesh);
+  }
 
   group.visible = false;
   return group;
@@ -74,7 +134,7 @@ export function makeExposedThread(color: number): THREE.Group {
 /** 毛线球：滚动物理 + 分层毛线（最外层可被抢走/断开） */
 export class Ball {
   readonly body: RAPIER.RigidBody;
-  readonly mesh: THREE.Mesh;
+  readonly mesh: THREE.Group;
   readonly strands: number[] = Array.from(
     { length: CONFIG.ball.startStrands },
     () => CONFIG.ball.startYarn / CONFIG.ball.startStrands,
@@ -108,13 +168,7 @@ export class Ball {
     );
     this.collider = this.buildCollider();
 
-    const material = new THREE.MeshStandardMaterial({
-      map: makeYarnTexture(new THREE.Color(color)),
-      roughness: 0.95,
-      metalness: 0.0,
-    });
-    this.mesh = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 24), material);
-    this.mesh.castShadow = true;
+    this.mesh = createYarnBallMesh(new THREE.Color(color));
     this.mesh.scale.setScalar(this.radius);
     this.mesh.position.set(spawn.x, spawn.y, spawn.z);
     scene.add(this.mesh);
