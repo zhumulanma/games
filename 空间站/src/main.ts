@@ -236,8 +236,8 @@ function boot(): void {
 
   scene.add(camera);
 
-  const env: EnvironmentHandle = buildEnvironment(scene);
-  const station: StationBuild = buildStation();
+  const env: EnvironmentHandle = buildEnvironment(scene, renderer);
+  const station: StationBuild = buildStation(env.envMap);
   scene.add(station.root);
 
   const interior: InteriorBuild = buildInterior();

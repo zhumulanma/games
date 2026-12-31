@@ -200,7 +200,7 @@ export class ViewingMode {
     if (this.state.perspective === 'porthole') {
       this.basePos.set(0, 0, 0);
       if (target === 'earth') {
-        this.baseDir.set(0, -0.64, -0.77).normalize();
+        this.baseDir.set(0, -0.6, -0.8).normalize();
       } else if (target === 'moon') {
         this.baseDir.set(-430, 170, -540).normalize();
       } else {

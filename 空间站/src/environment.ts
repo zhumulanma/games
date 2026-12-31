@@ -4,142 +4,148 @@ export interface EnvironmentHandle {
   earth: THREE.Mesh;
   clouds: THREE.Mesh;
   moon: THREE.Mesh;
+  envMap: THREE.Texture;
   timeScale: number;
   setLightLevel(level: number): void;
   update(dt: number): void;
 }
 
 const EARTH_RADIUS = 620;
-const EARTH_CENTER_Y = -760;
+const EARTH_CENTER_Y = -870;
 
-function lonLatToXY(lon: number, lat: number, w: number, h: number): [number, number] {
-  return [((lon + 180) / 360) * w, ((90 - lat) / 180) * h];
+const NOISE_SIZE = 256;
+const noiseTable = new Float32Array(NOISE_SIZE * NOISE_SIZE);
+{
+  let seed = 123456789;
+  for (let i = 0; i < noiseTable.length; i++) {
+    seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+    noiseTable[i] = seed / 4294967296;
+  }
 }
 
-function drawLand(
-  ctx: CanvasRenderingContext2D,
-  points: number[][],
-  w: number,
-  h: number,
-  fill: string,
-  stroke?: string
-): void {
-  ctx.beginPath();
-  for (let i = 0; i < points.length; i++) {
-    const p = lonLatToXY(points[i][0], points[i][1], w, h);
-    if (i === 0) ctx.moveTo(p[0], p[1]);
-    else ctx.lineTo(p[0], p[1]);
+function smoothT(t: number): number {
+  return t * t * (3 - 2 * t);
+}
+
+// 周期性二维值噪声：横向按周期回绕，保证经度接缝无缝
+function tileNoise(x: number, y: number, period: number): number {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = smoothT(x - ix);
+  const fy = smoothT(y - iy);
+  const x0 = ((ix % period) + period) % period;
+  const y0 = ((iy % period) + period) % period;
+  const x1 = (x0 + 1) % period;
+  const y1 = (y0 + 1) % period;
+  const r0 = (y0 & 255) * NOISE_SIZE;
+  const r1 = (y1 & 255) * NOISE_SIZE;
+  const a = noiseTable[r0 + (x0 & 255)];
+  const b = noiseTable[r0 + (x1 & 255)];
+  const c = noiseTable[r1 + (x0 & 255)];
+  const d = noiseTable[r1 + (x1 & 255)];
+  const top = a + (b - a) * fx;
+  const bot = c + (d - c) * fx;
+  return top + (bot - top) * fy;
+}
+
+function fbm2(u: number, v: number, basePeriod: number, octaves: number): number {
+  let amp = 0.5;
+  let sum = 0;
+  let norm = 0;
+  let period = basePeriod;
+  for (let i = 0; i < octaves; i++) {
+    sum += amp * tileNoise(u * period, v * period, period);
+    norm += amp;
+    amp *= 0.5;
+    period *= 2;
   }
-  ctx.closePath();
-  ctx.fillStyle = fill;
-  ctx.fill();
-  if (stroke) {
-    ctx.strokeStyle = stroke;
-    ctx.lineWidth = 2;
-    ctx.stroke();
-  }
+  return sum / norm;
+}
+
+function smoothstep(a: number, b: number, v: number): number {
+  const t = Math.max(0, Math.min(1, (v - a) / (b - a)));
+  return t * t * (3 - 2 * t);
+}
+
+function mixv(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
 }
 
 function makeEarthTexture(): THREE.CanvasTexture {
-  const w = 2048;
-  const h = 1024;
-  const k = w / 1024;
+  const w = 1536;
+  const h = 768;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    const ocean = ctx.createLinearGradient(0, 0, 0, h);
-    ocean.addColorStop(0, '#0a2f6e');
-    ocean.addColorStop(0.3, '#0e4f9e');
-    ocean.addColorStop(0.5, '#1466bd');
-    ocean.addColorStop(0.7, '#0e4f9e');
-    ocean.addColorStop(1, '#0a2f6e');
-    ctx.fillStyle = ocean;
-    ctx.fillRect(0, 0, w, h);
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+    let p = 0;
+    for (let y = 0; y < h; y++) {
+      const v = (y + 0.5) / h;
+      const lat = (0.5 - v) * Math.PI;
+      const absLat = Math.abs(lat);
+      const trop = Math.cos(lat * 2.0) * 0.5 + 0.5;
+      for (let x = 0; x < w; x++) {
+        const u = (x + 0.5) / w;
+        // 大陆与地形
+        const elev = fbm2(u + 0.11, v + 0.27, 6, 4);
+        const detail = fbm2(u + 0.53, v + 0.71, 32, 2);
+        const landVal = elev + (detail - 0.5) * 0.16;
+        const land = smoothstep(0.54, 0.59, landVal);
+        const shallow = smoothstep(0.49, 0.56, landVal) * (1 - land);
 
-    // 海洋深浅纹理
-    ctx.fillStyle = 'rgba(8, 40, 92, 0.35)';
-    for (let i = 0; i < 92; i++) {
-      const x = (i * 197) % w;
-      const y = (i * 83) % h;
-      ctx.beginPath();
-      ctx.ellipse(x, y, (60 + (i % 5) * 22) * k, (18 + (i % 4) * 8) * k, 0, 0, Math.PI * 2);
-      ctx.fill();
+        // 海洋：深蓝到亮蓝，浅海泛青
+        const oceanDepth = fbm2(u + 0.37, v + 0.19, 24, 3);
+        const oceanMix = Math.max(0, Math.min(1, oceanDepth * 1.3 - 0.2));
+        let r = mixv(6, 14, oceanMix);
+        let g = mixv(34, 92, oceanMix);
+        let b = mixv(92, 188, oceanMix);
+        r += 6 * trop;
+        g += 14 * trop;
+        b += 12 * trop;
+        r = mixv(r, 42, shallow * 0.6);
+        g = mixv(g, 152, shallow * 0.6);
+        b = mixv(b, 216, shallow * 0.6);
+
+        // 陆地
+        if (land > 0.001) {
+          const veg = fbm2(u + 0.73, v + 0.43, 20, 2);
+          const dry = fbm2(u + 0.29, v + 0.61, 12, 2);
+          let lr = mixv(46, 128, dry);
+          let lg = mixv(104, 118, dry);
+          let lb = mixv(58, 74, dry);
+          if (veg > 0.58) {
+            lr = 34;
+            lg = 92;
+            lb = 48;
+          }
+          const high = smoothstep(0.62, 0.74, landVal);
+          lr = mixv(lr, 176, high * 0.5);
+          lg = mixv(lg, 160, high * 0.5);
+          lb = mixv(lb, 128, high * 0.5);
+          const snow = smoothstep(1.02, 1.22, absLat) * 0.85;
+          r = mixv(mixv(r, lr, land), 228, snow);
+          g = mixv(mixv(g, lg, land), 238, snow);
+          b = mixv(mixv(b, lb, land), 246, snow);
+        }
+
+        // 极地冰盖
+        const cap = smoothstep(1.18, 1.34, absLat);
+        if (cap > 0) {
+          const n = detail * 0.5 + 0.5;
+          r = mixv(r, 230 + n * 16, cap);
+          g = mixv(g, 240 + n * 12, cap);
+          b = mixv(b, 250, cap);
+        }
+        data[p++] = Math.max(0, Math.min(255, Math.round(r)));
+        data[p++] = Math.max(0, Math.min(255, Math.round(g)));
+        data[p++] = Math.max(0, Math.min(255, Math.round(b)));
+        data[p++] = 255;
+      }
     }
-
-    const green = '#3c8a53';
-    const greenDark = '#2c6e42';
-    const greenLight = '#5aa566';
-    const coast = 'rgba(190, 230, 170, 0.55)';
-
-    // 亚洲
-    drawLand(ctx, [[26, 35], [42, 55], [60, 68], [90, 75], [130, 72], [165, 66], [172, 54], [152, 44], [142, 36], [126, 25], [120, 14], [105, 4], [96, 14], [80, 8], [72, 20], [58, 26], [46, 30], [36, 32]], w, h, green, coast);
-    // 欧洲
-    drawLand(ctx, [[-10, 36], [0, 44], [12, 44], [22, 55], [32, 60], [26, 70], [10, 60], [0, 52], [-5, 45]], w, h, greenLight, coast);
-    // 非洲
-    drawLand(ctx, [[-17, 15], [0, 30], [26, 32], [36, 20], [43, 10], [40, -10], [35, -25], [25, -34], [15, -30], [10, -5], [5, 5], [-10, 5]], w, h, green, coast);
-    // 北美洲
-    drawLand(ctx, [[-165, 60], [-150, 70], [-120, 72], [-90, 70], [-60, 60], [-55, 50], [-70, 42], [-80, 25], [-95, 18], [-110, 25], [-125, 40], [-140, 55]], w, h, green, coast);
-    // 南美洲
-    drawLand(ctx, [[-80, 10], [-60, 10], [-45, -5], [-35, -10], [-40, -25], [-55, -40], [-65, -50], [-72, -40], [-75, -20], [-80, -5]], w, h, greenDark, coast);
-    // 澳大利亚
-    drawLand(ctx, [[113, -22], [125, -15], [140, -12], [150, -20], [150, -35], [135, -38], [120, -34], [113, -28]], w, h, greenLight, coast);
-    // 格陵兰冰盖
-    drawLand(
-      ctx,
-      [[-44, 59], [-32, 60], [-22, 64], [-19, 70], [-22, 76], [-28, 81], [-40, 83], [-52, 81], [-58, 76], [-56, 69], [-50, 64], [-48, 60]],
-      w,
-      h,
-      '#d5e3ec',
-      'rgba(225, 242, 250, 0.65)'
-    );
-    ctx.fillStyle = 'rgba(150, 180, 205, 0.3)';
-    for (let i = 0; i < 7; i++) {
-      const p = lonLatToXY(-46 + (i % 3) * 9, 65 + Math.floor(i / 2) * 5, w, h);
-      ctx.beginPath();
-      ctx.ellipse(p[0], p[1], 26 * k, 12 * k, 0.4, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    // 南极洲
-    drawLand(ctx, [[-180, -66], [-120, -70], [-60, -66], [0, -70], [60, -66], [120, -70], [180, -66], [180, -90], [-180, -90]], w, h, '#c9d9de');
-
-    // 沙漠与高原
-    const sand = 'rgba(200, 172, 108, 0.72)';
-    const blobs: number[][] = [
-      [10, 22, 26, 10], [46, 22, 16, 9], [85, 40, 20, 9], [134, -25, 16, 8], [-108, 34, 12, 7], [-65, -25, 8, 9], [30, -22, 9, 7]
-    ];
-    ctx.fillStyle = sand;
-    for (const b of blobs) {
-      const p = lonLatToXY(b[0], b[1], w, h);
-      ctx.beginPath();
-      ctx.ellipse(p[0], p[1], (b[2] / 360) * w, (b[3] / 180) * h, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 深林区域
-    ctx.fillStyle = 'rgba(34, 96, 58, 0.6)';
-    const forests: number[][] = [
-      [-62, -4, 14, 9], [22, 0, 12, 8], [100, 60, 26, 9], [-115, 55, 20, 8], [130, -5, 10, 5]
-    ];
-    for (const f of forests) {
-      const p = lonLatToXY(f[0], f[1], w, h);
-      ctx.beginPath();
-      ctx.ellipse(p[0], p[1], (f[2] / 360) * w, (f[3] / 180) * h, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 两极冰盖
-    const capTop = ctx.createLinearGradient(0, 0, 0, h * 0.055);
-    capTop.addColorStop(0, 'rgba(238, 246, 252, 0.92)');
-    capTop.addColorStop(1, 'rgba(238, 246, 252, 0)');
-    ctx.fillStyle = capTop;
-    ctx.fillRect(0, 0, w, h * 0.055);
-    const capBottom = ctx.createLinearGradient(0, h, 0, h * 0.945);
-    capBottom.addColorStop(0, 'rgba(238, 246, 252, 0.92)');
-    capBottom.addColorStop(1, 'rgba(238, 246, 252, 0)');
-    ctx.fillStyle = capBottom;
-    ctx.fillRect(0, h * 0.945, w, h * 0.055);
+    ctx.putImageData(img, 0, 0);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
@@ -148,50 +154,46 @@ function makeEarthTexture(): THREE.CanvasTexture {
 }
 
 function makeCloudTexture(): THREE.CanvasTexture {
-  const w = 2048;
-  const h = 1024;
-  const k = w / 1024;
+  const w = 1536;
+  const h = 768;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d');
   if (ctx) {
-    ctx.clearRect(0, 0, w, h);
-    let seed = 987654321;
-    const rnd = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-    for (let i = 0; i < 240; i++) {
-      const x = rnd() * w;
-      const y = rnd() * h;
-      const r = (14 + rnd() * 44) * k;
-      const alpha = 0.12 + rnd() * 0.3;
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, `rgba(255,255,255,${alpha.toFixed(3)})`);
-      g.addColorStop(0.55, `rgba(255,255,255,${(alpha * 0.55).toFixed(3)})`);
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(x, y, r * 1.7, r * 0.75, 0, 0, Math.PI * 2);
-      ctx.fill();
+    const img = ctx.createImageData(w, h);
+    const data = img.data;
+    let p = 0;
+    for (let y = 0; y < h; y++) {
+      const v = (y + 0.5) / h;
+      const lat = (0.5 - v) * Math.PI;
+      // 纬向云带：赤道辐合带与中纬度气旋带
+      const band = 0.5 + 0.5 * Math.cos(lat * 5.2 + 0.5);
+      for (let x = 0; x < w; x++) {
+        const u = (x + 0.5) / w;
+        // 域扭曲形成旋涡与流线
+        const wx = fbm2(u + 0.13, v + 0.41, 16, 2) - 0.5;
+        const wy = fbm2(u + 0.57, v + 0.23, 16, 2) - 0.5;
+        const pu = u + wx * 0.05;
+        const pv = v + wy * 0.05;
+        const base = fbm2(pu + 0.31, pv + 0.17, 32, 4);
+        const fine = fbm2(pu + 0.77, pv + 0.59, 80, 2);
+        const val = base * 0.82 + band * 0.16 + (fine - 0.5) * 0.22;
+        const core = smoothstep(0.59, 0.74, val);
+        const wisp = smoothstep(0.51, 0.63, val) * 0.3;
+        const alpha = Math.min(1, core + wisp * (1 - core));
+        const shade = 0.84 + fine * 0.16;
+        data[p++] = Math.max(0, Math.min(255, Math.round(226 + 29 * shade)));
+        data[p++] = Math.max(0, Math.min(255, Math.round(236 + 19 * shade)));
+        data[p++] = Math.max(0, Math.min(255, Math.round(248 + 7 * shade)));
+        data[p++] = Math.round(alpha * 255);
+      }
     }
-    // 赤道云带
-    for (let i = 0; i < 52; i++) {
-      const x = (i / 52) * w + rnd() * 30 * k;
-      const y = h * 0.5 + (rnd() - 0.5) * 46 * k;
-      const r = (36 + rnd() * 44) * k;
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-      g.addColorStop(0, 'rgba(255,255,255,0.3)');
-      g.addColorStop(1, 'rgba(255,255,255,0)');
-      ctx.fillStyle = g;
-      ctx.beginPath();
-      ctx.ellipse(x, y, r * 1.5, r * 0.55, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
+    ctx.putImageData(img, 0, 0);
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
   return tex;
 }
 
@@ -329,8 +331,65 @@ function buildStars(): THREE.Group {
   return group;
 }
 
-export function buildEnvironment(scene: THREE.Scene): EnvironmentHandle {
-  const hemi = new THREE.HemisphereLight(0x9ecbff, 0x0a1626, 0.95);
+function makeEnvTexture(renderer: THREE.WebGLRenderer): THREE.Texture {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const envScene = new THREE.Scene();
+  const geo = new THREE.SphereGeometry(60, 32, 16);
+  const mat = new THREE.ShaderMaterial({
+    side: THREE.BackSide,
+    vertexShader: [
+      'varying vec3 vDir;',
+      'void main() {',
+      '  vDir = normalize(position);',
+      '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+      '}'
+    ].join('\n'),
+    fragmentShader: [
+      'varying vec3 vDir;',
+      'void main() {',
+      '  vec3 d = normalize(vDir);',
+      '  float up = d.y * 0.5 + 0.5;',
+      '  vec3 space = mix(vec3(0.02, 0.035, 0.07), vec3(0.08, 0.14, 0.26), up);',
+      '  float earthGlow = smoothstep(0.18, -0.85, d.y);',
+      '  vec3 col = space + vec3(0.13, 0.40, 0.82) * earthGlow;',
+      '  float sd = max(dot(d, normalize(vec3(0.69, 0.47, 0.54))), 0.0);',
+      '  col += vec3(1.0, 0.96, 0.88) * pow(sd, 26.0) * 7.0;',
+      '  col += vec3(0.32, 0.46, 0.70) * pow(sd, 4.0) * 0.55;',
+      '  gl_FragColor = vec4(col, 1.0);',
+      '}'
+    ].join('\n')
+  });
+  envScene.add(new THREE.Mesh(geo, mat));
+
+  // 太阳亮斑与冷色反光带，为金属外壳提供高光与轮廓反射
+  const sunMesh = new THREE.Mesh(
+    new THREE.SphereGeometry(4.2, 16, 12),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(6.0, 5.6, 5.0) })
+  );
+  sunMesh.position.set(37, 25, 29);
+  envScene.add(sunMesh);
+  const topBand = new THREE.Mesh(
+    new THREE.BoxGeometry(34, 6, 30),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.34, 0.52, 0.86) })
+  );
+  topBand.position.set(-22, 30, -26);
+  envScene.add(topBand);
+  const earthBand = new THREE.Mesh(
+    new THREE.BoxGeometry(46, 8, 46),
+    new THREE.MeshBasicMaterial({ color: new THREE.Color(0.12, 0.36, 0.74) })
+  );
+  earthBand.position.set(0, -32, 0);
+  envScene.add(earthBand);
+
+  const rt = pmrem.fromScene(envScene, 0.03);
+  pmrem.dispose();
+  geo.dispose();
+  mat.dispose();
+  return rt.texture;
+}
+
+export function buildEnvironment(scene: THREE.Scene, renderer: THREE.WebGLRenderer): EnvironmentHandle {
+  const hemi = new THREE.HemisphereLight(0x9ecbff, 0x0a1626, 1.05);
   scene.add(hemi);
 
   const sunDir = new THREE.Vector3(1200, 760, 900);
@@ -338,16 +397,23 @@ export function buildEnvironment(scene: THREE.Scene): EnvironmentHandle {
   sunLight.position.copy(sunDir);
   scene.add(sunLight);
 
-  const fill = new THREE.DirectionalLight(0x3f6ea8, 0.55);
+  const fill = new THREE.DirectionalLight(0x3f6ea8, 0.8);
   fill.position.set(-600, -300, -500);
   scene.add(fill);
+
+  const rim = new THREE.DirectionalLight(0x6fb6ff, 0.85);
+  rim.position.set(-700, 420, -620);
+  scene.add(rim);
 
   const baseHemi = hemi.intensity;
   const baseSun = sunLight.intensity;
   const baseFill = fill.intensity;
+  const baseRim = rim.intensity;
 
   const stars = buildStars();
   scene.add(stars);
+
+  const envMap = makeEnvTexture(renderer);
 
   // 太阳光晕
   const sunTex = makeSunTexture();
@@ -364,11 +430,12 @@ export function buildEnvironment(scene: THREE.Scene): EnvironmentHandle {
   scene.add(sun);
 
   // 地球
-  const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 64, 48);
+  const earthGeo = new THREE.SphereGeometry(EARTH_RADIUS, 96, 64);
   const earthMat = new THREE.MeshPhongMaterial({
     map: makeEarthTexture(),
-    shininess: 10,
-    specular: new THREE.Color(0x1a2f55)
+    color: new THREE.Color(0xc6d4e6),
+    shininess: 6,
+    specular: new THREE.Color(0x0a1524)
   });
   const earth = new THREE.Mesh(earthGeo, earthMat);
   earth.position.set(0, EARTH_CENTER_Y, 0);
@@ -376,40 +443,58 @@ export function buildEnvironment(scene: THREE.Scene): EnvironmentHandle {
   scene.add(earth);
 
   // 云层
-  const cloudGeo = new THREE.SphereGeometry(EARTH_RADIUS + 3.5, 64, 48);
+  const cloudGeo = new THREE.SphereGeometry(EARTH_RADIUS + 3.5, 96, 64);
   const cloudMat = new THREE.MeshLambertMaterial({
     map: makeCloudTexture(),
+    color: new THREE.Color(0xdbe4f0),
     transparent: true,
-    opacity: 0.52,
-    depthWrite: false
+    opacity: 0.84,
+    depthWrite: false,
+    emissive: new THREE.Color(0x121a28),
+    emissiveIntensity: 0.3
   });
   const clouds = new THREE.Mesh(cloudGeo, cloudMat);
   clouds.position.copy(earth.position);
   clouds.rotation.y = 1.1;
   scene.add(clouds);
 
-  // 大气辉光
-  const atmoGeo = new THREE.SphereGeometry(EARTH_RADIUS + 22, 64, 48);
+  // 大气辉光：外层宽辉光 + 贴近地平线的亮青色细边
+  const sunNorm = sunDir.clone().normalize();
+  const atmoVert = [
+    'varying vec3 vWN;',
+    'varying vec3 vN;',
+    'varying vec3 vV;',
+    'void main() {',
+    '  vec4 wp = modelMatrix * vec4(position, 1.0);',
+    '  vWN = normalize(mat3(modelMatrix) * normal);',
+    '  vec4 mv = viewMatrix * wp;',
+    '  vN = normalize(normalMatrix * normal);',
+    '  vV = normalize(-mv.xyz);',
+    '  gl_Position = projectionMatrix * mv;',
+    '}'
+  ].join('\n');
+
+  const atmoGeo = new THREE.SphereGeometry(EARTH_RADIUS + 30, 64, 48);
   const atmoMat = new THREE.ShaderMaterial({
-    uniforms: { uColor: { value: new THREE.Color(0x4aa8ff) } },
-    vertexShader: [
-      'varying vec3 vNormal;',
-      'varying vec3 vView;',
-      'void main() {',
-      '  vec4 mv = modelViewMatrix * vec4(position, 1.0);',
-      '  vNormal = normalize(normalMatrix * normal);',
-      '  vView = normalize(-mv.xyz);',
-      '  gl_Position = projectionMatrix * mv;',
-      '}'
-    ].join('\n'),
+    uniforms: {
+      uColor: { value: new THREE.Color(0x45b0ff) },
+      uSunDir: { value: sunNorm },
+      uLevel: { value: 1 }
+    },
+    vertexShader: atmoVert,
     fragmentShader: [
       'uniform vec3 uColor;',
-      'varying vec3 vNormal;',
-      'varying vec3 vView;',
+      'uniform vec3 uSunDir;',
+      'uniform float uLevel;',
+      'varying vec3 vWN;',
+      'varying vec3 vN;',
+      'varying vec3 vV;',
       'void main() {',
-      '  float rim = 1.0 - abs(dot(normalize(vNormal), normalize(vView)));',
-      '  float intensity = pow(rim, 3.0);',
-      '  gl_FragColor = vec4(uColor, intensity * 0.85);',
+      '  float rim = 1.0 - abs(dot(normalize(vN), normalize(vV)));',
+      '  float glow = pow(rim, 2.3);',
+      '  float sun = smoothstep(-0.45, 0.75, dot(normalize(vWN), normalize(uSunDir)));',
+      '  float k = mix(0.25, 1.0, sun);',
+      '  gl_FragColor = vec4(uColor, glow * k * 1.18 * uLevel);',
       '}'
     ].join('\n'),
     transparent: true,
@@ -420,6 +505,37 @@ export function buildEnvironment(scene: THREE.Scene): EnvironmentHandle {
   const atmo = new THREE.Mesh(atmoGeo, atmoMat);
   atmo.position.copy(earth.position);
   scene.add(atmo);
+
+  const rimGeo = new THREE.SphereGeometry(EARTH_RADIUS + 2.5, 64, 48);
+  const rimMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: new THREE.Color(0xbfe9ff) },
+      uSunDir: { value: sunNorm },
+      uLevel: { value: 1 }
+    },
+    vertexShader: atmoVert,
+    fragmentShader: [
+      'uniform vec3 uColor;',
+      'uniform vec3 uSunDir;',
+      'uniform float uLevel;',
+      'varying vec3 vWN;',
+      'varying vec3 vN;',
+      'varying vec3 vV;',
+      'void main() {',
+      '  float rim = 1.0 - abs(dot(normalize(vN), normalize(vV)));',
+      '  float glow = pow(rim, 5.0);',
+      '  float sun = smoothstep(-0.35, 0.7, dot(normalize(vWN), normalize(uSunDir)));',
+      '  gl_FragColor = vec4(uColor, glow * sun * 1.25 * uLevel);',
+      '}'
+    ].join('\n'),
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    side: THREE.FrontSide,
+    depthWrite: false
+  });
+  const rimMesh = new THREE.Mesh(rimGeo, rimMat);
+  rimMesh.position.copy(earth.position);
+  scene.add(rimMesh);
 
   // 月球
   const moonGeo = new THREE.SphereGeometry(34, 36, 24);
@@ -436,13 +552,17 @@ export function buildEnvironment(scene: THREE.Scene): EnvironmentHandle {
     earth,
     clouds,
     moon,
+    envMap,
     timeScale: 1,
     setLightLevel(level: number) {
       const k = Math.max(0, Math.min(1, level));
       hemi.intensity = baseHemi * k;
       sunLight.intensity = baseSun * k;
       fill.intensity = baseFill * k;
+      rim.intensity = baseRim * k;
       sunMat.opacity = 0.95 * Math.min(1, k + 0.1);
+      atmoMat.uniforms.uLevel.value = Math.max(0.22, k);
+      rimMat.uniforms.uLevel.value = k;
     },
     update(dt: number) {
       const d = dt * handle.timeScale;

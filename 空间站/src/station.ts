@@ -24,12 +24,12 @@ function makeSolarTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext('2d');
   if (ctx) {
     const g = ctx.createLinearGradient(0, 0, 256, 128);
-    g.addColorStop(0, '#0a2554');
-    g.addColorStop(0.5, '#14428c');
-    g.addColorStop(1, '#0a2350');
+    g.addColorStop(0, '#04122b');
+    g.addColorStop(0.5, '#0a2c5e');
+    g.addColorStop(1, '#04122b');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, 256, 128);
-    ctx.strokeStyle = 'rgba(130, 190, 255, 0.42)';
+    ctx.strokeStyle = 'rgba(120, 185, 255, 0.38)';
     ctx.lineWidth = 1;
     for (let x = 0; x <= 256; x += 16) {
       ctx.beginPath();
@@ -43,7 +43,7 @@ function makeSolarTexture(): THREE.CanvasTexture {
       ctx.lineTo(256, y + 0.5);
       ctx.stroke();
     }
-    ctx.fillStyle = 'rgba(160, 210, 255, 0.16)';
+    ctx.fillStyle = 'rgba(150, 205, 255, 0.15)';
     for (let x = 0; x < 256; x += 16) {
       for (let y = 0; y < 128; y += 16) {
         if ((x / 16 + y / 16) % 2 === 0) {
@@ -51,7 +51,7 @@ function makeSolarTexture(): THREE.CanvasTexture {
         }
       }
     }
-    ctx.strokeStyle = 'rgba(190, 225, 255, 0.7)';
+    ctx.strokeStyle = 'rgba(190, 225, 255, 0.72)';
     ctx.lineWidth = 2;
     ctx.strokeRect(1, 1, 254, 126);
   }
@@ -61,19 +61,105 @@ function makeSolarTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function createMats(): Mats {
+function makePanelTexture(): THREE.CanvasTexture {
+  const size = 512;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    ctx.fillStyle = '#e8eff7';
+    ctx.fillRect(0, 0, size, size);
+    let seed = 20260101;
+    const rnd = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    // 面板色差
+    for (let py = 0; py < 8; py++) {
+      for (let px = 0; px < 8; px++) {
+        const shade = 0.9 + rnd() * 0.14;
+        ctx.fillStyle = `rgba(${Math.round(228 * shade)},${Math.round(236 * shade)},${Math.round(247 * shade)},0.6)`;
+        ctx.fillRect(px * 64, py * 64, 64, 64);
+      }
+    }
+    // 细微拉丝与污渍
+    for (let i = 0; i < 180; i++) {
+      const x = rnd() * size;
+      const y = rnd() * size;
+      const w = 1 + rnd() * 3;
+      const h = 12 + rnd() * 60;
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(120, 140, 165, 0.05)' : 'rgba(255, 255, 255, 0.07)';
+      ctx.fillRect(x, y, w, h);
+    }
+    // 纵向接缝
+    for (let x = 0; x <= size; x += 64) {
+      ctx.fillStyle = 'rgba(70, 90, 114, 0.55)';
+      ctx.fillRect(x - 1, 0, 2, size);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+      ctx.fillRect(x + 1, 0, 1, size);
+    }
+    // 环向接缝
+    for (let y = 0; y <= size; y += 128) {
+      ctx.fillStyle = 'rgba(70, 90, 114, 0.5)';
+      ctx.fillRect(0, y - 1, size, 2);
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.4)';
+      ctx.fillRect(0, y + 1, size, 1);
+    }
+    // 铆钉
+    ctx.fillStyle = 'rgba(88, 106, 128, 0.55)';
+    for (let x = 8; x < size; x += 64) {
+      for (let y = 10; y < size; y += 16) {
+        if (y % 128 < 16 || y % 128 > 112) {
+          ctx.beginPath();
+          ctx.arc(x, y, 1.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = 4;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+function createMats(envMap: THREE.Texture): Mats {
+  const panel = makePanelTexture();
   return {
-    hull: new THREE.MeshStandardMaterial({ color: 0xe7ecf2, metalness: 0.18, roughness: 0.55 }),
-    hullShade: new THREE.MeshStandardMaterial({ color: 0xc2ccd8, metalness: 0.22, roughness: 0.6 }),
-    gold: new THREE.MeshStandardMaterial({ color: 0xc79a3f, metalness: 0.72, roughness: 0.36 }),
-    dark: new THREE.MeshStandardMaterial({ color: 0x4b5666, metalness: 0.45, roughness: 0.5 }),
+    hull: new THREE.MeshStandardMaterial({
+      color: 0xf2f6fc,
+      map: panel,
+      bumpMap: panel,
+      bumpScale: 0.035,
+      metalness: 0.62,
+      roughness: 0.3,
+      envMap,
+      envMapIntensity: 1.2
+    }),
+    hullShade: new THREE.MeshStandardMaterial({
+      color: 0xc4d0de,
+      map: panel,
+      bumpMap: panel,
+      bumpScale: 0.03,
+      metalness: 0.68,
+      roughness: 0.36,
+      envMap,
+      envMapIntensity: 1.1
+    }),
+    gold: new THREE.MeshStandardMaterial({ color: 0xd8a94a, metalness: 0.92, roughness: 0.24, envMap, envMapIntensity: 1.2 }),
+    dark: new THREE.MeshStandardMaterial({ color: 0x39424f, metalness: 0.85, roughness: 0.32, envMap, envMapIntensity: 1.0 }),
     solar: new THREE.MeshStandardMaterial({
       map: makeSolarTexture(),
       color: 0xffffff,
-      metalness: 0.35,
-      roughness: 0.42
+      metalness: 0.55,
+      roughness: 0.28,
+      envMap,
+      envMapIntensity: 1.0
     }),
-    radiator: new THREE.MeshStandardMaterial({ color: 0xf4f8ff, metalness: 0.08, roughness: 0.78 })
+    radiator: new THREE.MeshStandardMaterial({ color: 0xf1f6fd, metalness: 0.35, roughness: 0.5, envMap, envMapIntensity: 0.8 })
   };
 }
 
@@ -361,8 +447,8 @@ function buildTianzhou(mats: Mats): THREE.Group {
   return g;
 }
 
-export function buildStation(): StationBuild {
-  const mats = createMats();
+export function buildStation(envMap: THREE.Texture): StationBuild {
+  const mats = createMats(envMap);
   const root = new THREE.Group();
 
   const core = buildCore(mats);
